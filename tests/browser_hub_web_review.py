@@ -11,9 +11,12 @@ from playwright.sync_api import expect
 from browser_hub_web_support import (
     controlled_hub, task_page, create_task, send_prompt, complete_turn, until,
 )
+from browser_hub_web_follow import browser_posts, external_finish, live_link, mode
+from browser_hub_web_recap import finish_recap_turn, observe_tasks
 from browser_hub_web_results import results
 from test_hub_auth import signed
 from test_hub_web import web_env
+from pbatch.hub_client import HubClient
 
 pytestmark = pytest.mark.parametrize("controlled_hub", [True], indirect=True)
 
@@ -348,3 +351,118 @@ def test_preview_survives_same_facts_refresh_but_expires_when_command_evidence_c
     complete_turn(runtime, "processing finished")
     until(lambda: store.turn("team", turn)["state"] == "completed")
     assert len(runtimes[0].prompts) == 1
+
+
+def test_real_event_batches_keep_all_review_records_and_original_terminal_deadline(task_page, monkeypatch):
+    """Spy metadata only; original Hub/SDK/SQLite/Chrome work and65 records remain."""
+    batches = []
+    original = HubClient.send_events
+
+    def observe(client, events, **scope):
+        batches.append([event['event_id'] for event in events])
+        return original(client, events, **scope)
+
+    monkeypatch.setattr(HubClient, 'send_events', observe)
+    page, _, store, runtimes = task_page
+    session, turn, workspace = reviewed_turn(task_page)
+    assert store.turn('team', turn)['state'] == 'completed'
+    until(lambda: sum(map(len, batches)) == 71)
+    assert batches and all(1 <= len(batch) <= 32 for batch in batches)
+    assert any(len(batch) > 1 for batch in batches) and len(batches) < 71
+    identities = [identity for batch in batches for identity in batch]
+    assert len(identities) == len(set(identities)) == 71
+    expect(workspace).to_contain_text('当前已读取窗口：69 条记录')
+    search_review(workspace, 'reported-success-command-064', state='success')
+    expect(records(workspace)).to_have_count(1)
+    assert runtimes[0].prompts == ['produce reviewable execution records']
+
+
+def prepare_review_handoff(task_page):
+    page, _, store, _ = task_page
+    reviewer_name, source_name = "review-destination-task", "review-source-task"
+    reviewer = create_task(page, store, reviewer_name)
+    first_reply, second_reply = "provider result for alpha review", "evidence from the other active workspace session"
+    first = finish_recap_turn(task_page, reviewer, "record alpha research", first_reply)
+    original = "Existing reviewer draft and user acceptance criteria"
+    page.get_by_label("发送下一条指令").fill(original)
+    source = create_task(page, store, source_name)
+    second = finish_recap_turn(task_page, source, "record another source", second_reply)
+    page.get_by_label("发送下一条指令").fill("Different source draft, never forward this")
+    writes = browser_posts(page)
+
+    panel, read = observe_tasks(page, reviewer_name, source_name)
+    read.click()
+    panel.get_by_role("button", name="准备 Agent 审阅", exact=True).click()
+    preview = panel.get_by_role("textbox", name=re.compile(r"^Agent 审阅简报"))
+    for reference in (reviewer, source, first, second, first_reply, second_reply):
+        expect(preview).to_have_value(re.compile(re.escape(reference)))
+    assert "Different source draft" not in preview.input_value()
+
+    choose = panel.get_by_label("审阅会话", exact=True)
+    confirm = panel.get_by_role("checkbox", name="确认将简报加入所选会话的草稿", exact=True)
+    add = panel.get_by_role("button", name="加入审阅草稿", exact=True)
+    expect(add).to_be_disabled()
+    choose.select_option(reviewer)
+    expect(choose).to_have_value(reviewer)
+    expect(panel.get_by_text(f"synthetic-project · alpha · {reviewer}", exact=True)).to_be_visible()
+    expect(panel.get_by_text(re.compile("Agent 按该实例的工具权限执行"))).to_be_visible()
+    expect(add).to_be_disabled()
+    confirm.check()
+    return reviewer, source, original, preview.input_value(), add, writes
+
+
+def test_batch_review_handoff_appends_existing_draft_and_follows_executed_receipt(task_page):
+    page, _, store, runtimes = task_page
+    reviewer, source, original, brief, add, writes = prepare_review_handoff(task_page)
+    detail_path = f"/web/api/sessions/{reviewer}"
+    with page.expect_request(lambda request: request.method == "GET" and request.url.endswith(detail_path)):
+        add.click()
+    live_link(page, reviewer)
+    expect(page.get_by_text("已加入审阅草稿", exact=False)).to_be_visible()
+    draft = page.get_by_label("发送下一条指令")
+    combined = original + "\n\n" + brief
+    expect(draft).to_have_value(combined)
+    assert writes == [] and [len(runtime.prompts) for runtime in runtimes] == [1, 1]
+
+    edited = combined + "\n\n人工补充：先指出需要核对的证据。"
+    draft.fill(edited)
+    with page.expect_request(lambda request: request.method == "POST" and
+            request.url.endswith(detail_path + "/turns")) as sent:
+        page.get_by_role("button", name="发送指令", exact=True).click()
+    assert sent.value.post_data_json == {"prompt": edited}
+    assert sent.value.headers.get("idempotency-key")
+    until(lambda: edited in runtimes[0].prompts and bool(store.session("team", reviewer)["active_turn_id"]))
+    turn = store.session("team", reviewer)["active_turn_id"]
+    assert store.session("team", source)["active_turn_id"] == ""
+    assert store.turn("team", turn)["session_id"] == reviewer
+    reply = "Reviewer result for the explicit batch review"
+    complete_turn(runtimes[0], reply)
+    conversation = page.get_by_label("任务对话", exact=True)
+    expect(conversation).to_contain_text(reply)
+    expect(draft).to_have_value("")
+
+    later_reply = "Newer independent output after the accepted review request"
+    external_finish(task_page, reviewer, "an independently submitted later request", later_reply)
+    expect(conversation).to_contain_text(later_reply)
+    page.get_by_role("button", name="查看请求轮次", exact=True).click()
+    expect(page).to_have_url(re.compile(rf"#tasks/{re.escape(reviewer)}/turns/{re.escape(turn)}$"))
+    expect(mode(page)).to_contain_text("固定查看此轮")
+    expect(conversation).to_contain_text(reply)
+    expect(conversation).not_to_contain_text(later_reply)
+    assert writes == [sent.value.url] and runtimes[0].prompts.count(edited) == 1
+
+
+def test_batch_review_handoff_rechecks_revoked_target_before_draft_append(task_page, web_env):
+    page, _, _, runtimes = task_page
+    reviewer, _, _, _, add, writes = prepare_review_handoff(task_page)
+
+    def revoke_during_target_read(route):
+        web_env[1].grants = [grant for grant in web_env[1].grants if grant.kind == "gateway"]
+        route.continue_()
+
+    page.route(f"**/web/api/sessions/{reviewer}", revoke_during_target_read, times=1)
+    add.click()
+    expect(page.get_by_role("alert").filter(has_text=re.compile("权限|授权|草稿")).first).to_be_visible()
+    expect(page.get_by_label("发送下一条指令")).to_have_count(0)
+    expect(page.get_by_text("已加入审阅草稿", exact=False)).to_have_count(0)
+    assert writes == [] and [len(runtime.prompts) for runtime in runtimes] == [1, 1]

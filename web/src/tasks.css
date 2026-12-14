@@ -82,6 +82,7 @@
 .task-receipt > svg { color: var(--iris-primary); }
 .task-receipt details { margin-inline-start: auto; overflow-wrap: anywhere; }
 .uncertain-request details { margin-block: 12px; overflow-wrap: anywhere; }
+.uncertain-request .record-meta { overflow-wrap: anywhere; }
 .task-console .task-notice { margin-block: 0; }
 .task-conversation .task-notice { margin-block: 16px; }
 .turn-history ul { list-style: none; padding: 0; margin: 0 0 16px; }
@@ -109,3 +110,35 @@
   .task-receipt details { margin-inline-start: 0; }
   .task-conversation { max-block-size: 560px; }
 }
+
+.dispatch-history .records-heading { align-items: flex-start; }
+.dispatch-history .records-heading p { margin: 6px 0 0; }
+.dispatch-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; padding: 0 24px; }
+.dispatch-filters .task-field { flex: 0 1 220px; min-inline-size: 0; }
+.dispatch-filters select { max-inline-size: 100%; }
+.dispatch-position { margin: 12px 24px 0; }
+.dispatch-history .task-operations li > .dispatch-row-actions { flex: 0 1 auto; display: flex; align-items: center; gap: 12px; }
+.dispatch-times { line-height: 1.7; }
+.dispatch-pagination { display: flex; flex-wrap: wrap; gap: 8px; padding: 16px 24px; }
+
+.dispatch-compare { margin: 16px 24px; padding: 16px; border: 1px solid var(--iris-border); border-radius: 10px; }
+.dispatch-compare-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+.dispatch-compare .batch-outputs { grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); align-items: start; }
+.dispatch-compare .batch-output h3 { margin: 0; }
+.dispatch-compare .batch-output { min-inline-size: 0; overflow-wrap: anywhere; }
+.dispatch-pick { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+.dispatch-pick input { accent-color: var(--iris-primary); inline-size: 16px; block-size: 16px; }
+@media (max-width: 600px) {
+  .dispatch-compare { margin: 12px; padding: 12px; }
+}
+
+.dispatch-review { margin-block-start: 12px; padding-block-start: 16px; border-block-start: 1px solid var(--iris-border); }
+.dispatch-review > button { margin-block-start: 8px; }
+.dispatch-review-search { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-block: 12px; }
+.dispatch-review-search label { flex: 1 1 220px; min-inline-size: 0; }
+
+.dispatch-cancel { flex: 1 0 100%; min-inline-size: 0; padding: 16px; border: 1px solid var(--iris-border); border-radius: 10px; background: var(--iris-surface); }
+.dispatch-cancel h3 { margin: 0 0 8px; font-size: 16px; }
+.dispatch-cancel .record-meta { margin: 4px 0; }
+.dispatch-cancel .batch-actions { margin-block-start: 12px; }
+.dispatch-row-actions { flex-wrap: wrap; }

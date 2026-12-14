@@ -25,6 +25,9 @@ _CATEGORY = """CASE
       OR t.status IN ('failed','cancelled','interrupted','lost') THEN 'attention'
  WHEN t.status='completed' THEN 'completed'
  ELSE 'idle' END"""
+_HISTORY = """((""" + _CATEGORY + """)='closed' OR ((""" + _CATEGORY + """) IN ('attention','completed')
+ AND (s.status IN ('failed','lost','interrupted','cancelled')
+      OR t.status IN ('completed','failed','cancelled','interrupted','lost'))))"""
 _SELECT = """SELECT s.*,t.turn_id AS latest_id,t.status AS latest_state,
  t.created_at AS latest_created,t.updated_at AS latest_updated,""" + _CATEGORY + """ AS category
  FROM hub_sessions s LEFT JOIN hub_turns t ON t.tenant=s.tenant AND t.session_id=s.session_id
@@ -58,7 +61,7 @@ def _options(query):
     if not isinstance(limit, str) or not re.fullmatch(r"[0-9]{1,2}", limit) or not 1 <= int(limit) <= 50:
         raise ValueError("task listing limit must be 1..50")
     state = query.get("state", "all")
-    if not isinstance(state, str) or state not in CATEGORIES | {"all"}:
+    if not isinstance(state, str) or state not in CATEGORIES | {"all", "history"}:
         raise ValueError("invalid task category")
     search = bounded_text(query.get("q", ""), "search", 128)
     if len(search.encode("utf-8")) > 512 or any(ord(ch) < 32 or ord(ch) == 127 for ch in search):
@@ -125,7 +128,9 @@ def _query(principal, options, after):
         predicates.append("(instr(task_fold(s.name),?)>0 OR instr(task_fold(s.project_id),?)>0 "
                           "OR instr(task_fold(s.session_id),?)>0)")
         values.extend([options["q"]] * 3)
-    if options["state"] != "all":
+    if options["state"] == "history":
+        predicates.append(_HISTORY)
+    elif options["state"] != "all":
         predicates.append("(" + _CATEGORY + ")=?")
         values.append(options["state"])
     sql = _SELECT + " AND ".join(predicates) + " ORDER BY s.session_id ASC LIMIT ?"

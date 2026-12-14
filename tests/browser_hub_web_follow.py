@@ -356,3 +356,90 @@ def test_missing_fixed_turn_stays_missing_instead_of_falling_back_to_live(task_p
     expect(page.get_by_label("任务对话", exact=True)).to_have_count(0)
     assert FIRST_REPLY not in page.locator("body").inner_text()
     assert writes == [] and runtimes[0].prompts == [FIRST_PROMPT]
+
+
+NEXT_STEP_DECISIONS = [("下一步目标", "先核对复现条件和用户描述"),
+                       ("允许修改的范围", "只修改受影响的测试用例"),
+                       ("验收要求", "在交付结果中记录验证命令和退出码")]
+
+
+def next_step_form(page, source, first, newer):
+    trigger = page.get_by_role("button", name="根据本轮起草下一步", exact=True)
+    trigger.click()
+    form = page.get_by_role("region", name="起草下一步", exact=True)
+    quote = form.get_by_role("textbox", name="本轮回复引用", exact=True)
+    for pinned in (source, first, FIRST_REPLY):
+        expect(quote).to_have_value(re.compile(re.escape(pinned)))
+    assert newer not in quote.input_value() and EXTERNAL_REPLY not in quote.input_value()
+    return form
+
+
+def fill_next_step(form, destination):
+    choose = form.get_by_label("接手任务", exact=True)
+    confirm = form.get_by_role("checkbox", name="确认将下一步加入所选任务的草稿", exact=True)
+    add = form.get_by_role("button", name="加入下一步草稿", exact=True)
+    choose.select_option(destination)
+    expect(choose).to_have_value(destination)
+    expect(form.get_by_text(f"synthetic-project · alpha · {destination}", exact=True)).to_be_visible()
+    confirm.check()
+    for label, decision in NEXT_STEP_DECISIONS:
+        expect(add).to_be_disabled()
+        form.get_by_label(label, exact=True).fill(decision)
+    expect(add).to_be_enabled()
+    for label, decision in NEXT_STEP_DECISIONS:
+        field = form.get_by_label(label, exact=True)
+        field.fill("  ")
+        expect(add).to_be_disabled()
+        field.fill(decision)
+    confirm.uncheck()
+    expect(add).to_be_disabled()
+    add.evaluate("button => button.click()")
+    return confirm, add
+
+
+def test_draft_next_step_from_fixed_reply_preserves_source_and_executes_only_explicitly(task_page):
+    page, _, store, runtimes = task_page
+    source, first = initial_turn(task_page, name="completed-review-for-next-step")
+    newer = external_finish(task_page, source)
+    expect(page.get_by_label("任务对话", exact=True)).to_contain_text(EXTERNAL_REPLY)
+    composer = page.get_by_label("发送下一条指令")
+    source_draft = "Private unsent source draft to keep separate"
+    composer.fill(source_draft)
+    destination_name = "next-step-destination"
+    destination = create_task(page, store, destination_name)
+    existing = "Keep the original destination instructions"
+    composer.fill(existing)
+
+    fixed_link(page, source, first)
+    writes = browser_posts(page)
+    confirm, add = fill_next_step(next_step_form(page, source, first, newer), destination)
+    expect(composer).to_have_value(source_draft)
+    assert writes == [] and [len(runtime.prompts) for runtime in runtimes] == [2, 0]
+    confirm.check()
+    detail_path = f"/web/api/sessions/{destination}"
+    with page.expect_request(lambda request: request.method == "GET" and request.url.endswith(detail_path)):
+        add.click()
+    live_link(page, destination)
+    expect(composer).to_have_value(re.compile(re.escape(existing)))
+    text = composer.input_value()
+    assert text.startswith(existing + "\n\n")
+    assert all(value in text for _, value in NEXT_STEP_DECISIONS)
+    assert source in text and first in text and text.count(FIRST_REPLY) == 1
+    assert all(value not in text for value in (newer, EXTERNAL_REPLY, source_draft))
+    assert writes == [] and [len(runtime.prompts) for runtime in runtimes] == [2, 0]
+
+    fixed_link(page, source, first)
+    expect(composer).to_have_value(source_draft)
+    page.get_by_role("button", name=destination_name, exact=True).click()
+    live_link(page, destination)
+    expect(composer).to_have_value(text)
+    with page.expect_request(lambda request: request.method == "POST" and
+            request.url.endswith(detail_path + "/turns")) as sent:
+        page.get_by_role("button", name="发送指令", exact=True).click()
+    assert sent.value.post_data_json == {"prompt": text} and sent.value.headers.get("idempotency-key")
+    until(lambda: text in runtimes[1].prompts and bool(store.session("team", destination)["active_turn_id"]))
+    turn = store.session("team", destination)["active_turn_id"]
+    assert store.turn("team", turn)["session_id"] == destination
+    complete_turn(runtimes[1], "Destination completed the explicitly submitted next step")
+    expect(page.get_by_label("任务对话", exact=True)).to_contain_text("Destination completed the explicitly submitted next step")
+    assert writes == [sent.value.url] and runtimes[1].prompts == [text]

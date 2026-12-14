@@ -10,11 +10,12 @@ export const problems: Record<ProblemKind, { title: string; detail: string }> = 
 }
 
 const statuses: Record<string, string> = {
-  idle: '空闲', running: '执行中', queued: '排队中', completed: '执行完成', failed: '执行失败',
+  idle: '空闲', active: '活跃', running: '执行中', queued: '排队中',
+  completed: '执行完成', succeeded: '执行成功', failed: '执行失败',
   cancelled: '已取消', cancel_requested: '已请求取消', closed: '已关闭', closing: '等待关闭确认',
   created: '会话已创建', lost: '失联 / 所有者已换代', interrupted: '执行已中断',
 }
-export const sessionLabel = (value: string) => statuses[value] ?? (value || '未声明')
+export const sessionLabel = (value: string) => Object.hasOwn(statuses, value) ? statuses[value] : value || '未声明'
 export const heartbeat = (value: boolean | null) => value === true ? '心跳在线' : value === false ? '心跳离线' : '心跳未知'
 export function localTime(value: number | null, milliseconds = false): string {
   if (value === null) return '未读取'

@@ -5,6 +5,42 @@
 
 ## 第一批：本机只读事实入口
 
+在要查看的项目中执行 `abr web`，即可启动现有任务中心。它固定启动目录和 runtime，
+优先把当前项目纳入最多 64 个来源的观察窗口，不持久改写来源登记。
+满额时会显示窗口遗漏诊断，不把来源未接入显示成项目没有任务。
+首次使用的私有令牌与完整流程见 [本机 Web 入口](LOCAL_WEB.md)。
+
+`abr web --control` 可显式启用独立的、固定当前工作区的受管会话管理面板，
+复用原 AgentSession 执行者，详情见上述入口文档。它不授予 Task Center 旧账本记录
+执行权，不修改这些事实投影中的 `capabilities.control: false`，也不开放旧全局控制组合。
+
+**本服务任务** 单独投影当前 manager 保留的原生会话轮次；列表不读取指令或回复正文，
+显式选择精确 session／job 后才读取结果片段。它不与已有账本相加，不根据标题、名称或运行 ID 猜测关联，
+也不声称提供服务重启后的历史。边界、保留窗口与所属会话切换规则见上述入口文档。
+
+同一区域的 **服务任务历史（持久保存）** 是独立的只读档案，保存新版本 Web 接收任务的精确身份与有界结果。
+默认 `abr web` 可读取，不要求启动 Agent 会话；重启不恢复管理权或未决请求。没有持久终态的记录显示结果未确认，
+不能据此判断旧服务已停止。它不并入上述全局账本总数，也不补造旧 SDK 历史。
+存储与读取复用固定工作区、runtime 和 memory scope 隔离，每个边界最多 512 项，容量耗尽会在执行前拒绝新任务。
+详情及保存失败处理见 [本机 Web 入口](LOCAL_WEB.md#服务重启后查看已保存的任务)。
+
+新增只读接口沿用工作区控制鉴权和服务上下文：`GET /api/workspace-control/tasks`、
+`GET /api/workspace-control/sessions/<session-id>/tasks/<job-id>`。
+响应使用 `abr.workspace-tasks.v1`，明确 `window_only: true`、`persistent: false`、
+`grants_execution: false`；任务已移出保留会话时拒绝读取，不回退到当前或最新任务。
+
+持久档案使用独立的 `GET /api/workspace-history/context`、`GET /api/workspace-history/tasks` 和
+`GET /api/workspace-history/sessions/<session-id>/tasks/<job-id>`，响应为 `abr.workspace-task-history.v1`，
+`persistent: true`、`window_only: true`、`grants_execution: false`。目录只读元数据，结果按需读取；
+损坏、边界改变和读取失败均拒绝，不通过空列表或当前任务掩盖问题。
+
+在显式开启当前项目管理后，已读历史终态回复可通过 **引用历史结果起草** 进入现有草稿预览。
+这条桥接固定来源快照与当前草稿目标，核对两端工作区、来源及凭据，保留各自独立的服务上下文；
+不会把历史 session／writer 当作受管会话。用户编辑后明确追加，再使用原创建／发送流程。
+起草与追加只处理已读数据，不新增执行 API 或请求，不携带原指令、原因、控制上下文或提交 key。
+主草稿、已有预览和未决请求的保护，以及引用的 8 KiB／合并草稿 16 KiB 预算见
+[本机 Web 入口](LOCAL_WEB.md#用历史结果起草后续任务)。
+
 ```bash
 # 任意目录均可查询；默认发现 PBATCH_RUNTIME_HOME/projects 下的工作空间。
 pi-batch ops tasks
@@ -79,6 +115,34 @@ GET /api/intents/<intent_id>?source=<已接入来源>
 
 CLI/Web 共享 `schema_version: 1` 的投影。HTTP 查询不接受文件路径，不暴露原始会话正文。
 接口无执行、删除、合并或上传动作；Web 用 textContent 渲染外部数据。
+
+Web 的查找入口使用独立只读接口，保留旧 `/api/tasks` 与 CLI/TUI 的默认列表行为：
+
+```text
+GET /api/instances
+GET /api/task-browser?source=<来源>&lifecycle=history&q=<关键词>&status=<记录状态>&order=newest&limit=50
+GET /api/task-browser?...&offset=50&revision=<首页返回的窗口摘要>
+GET /api/task-outputs/<task_id>?source=<来源ID>
+GET /api/task-outputs/<task_id>/<产物引用>?source=<来源ID>&revision=<产物列表版本>
+```
+
+`lifecycle` 支持 `all/current/history/unknown`，按已记录状态分类，并在候选窗口内先筛选再分页。
+响应回显分类和各类计数；未知状态不会混入历史终态，运行状态记录不证明进程仍存活。
+`/api/instances` 使用相同 Bearer 鉴权，拒绝查询参数，复用已接入来源、工作区收据与进程注册表；
+工作区与进程分开展示，关联仅用于进入对应任务来源，不授予进程控制权。
+
+关键词按脱敏字段作字面、不区分大小写的匹配；记录状态精确匹配，不推断目标验收。
+查询在既有候选窗口内先筛选再分页，单页仍最多 200 项，不增加来源数、文件字节或记录读取预算。
+响应 `browse` 区分匹配数、返回数、位置和窗口摘要；状态选项最多 64 种，省略时明确标注。
+后续页必须携带摘要，窗口变化返回 `409 window_changed`，不能把变化后的 offset 当作稳定页码。
+摘要绑定任务候选、来源定义与查询排序，排除时钟、产物和辅助记录等实时投影；它不是全响应冻结或授权凭证。
+新接口拒绝未知、重复和无效查询参数，不能通过查询参数传入 token 或文件路径。
+精确任务详情可定位当前已准入窗口内首页之外的任务；窗口外仍返回未找到，不扩大历史读取。
+
+声明产物接口在用户显式选择后读取文件，普通投影仍只提供元数据。产物引用从原始、未截断的任务声明生成，
+并绑定来源定义、声明及文件身份；显示路径不能作为读取权限。单文件最多 64 KiB，读取共享五秒截止时间和有界输出。
+私有路径与已识别秘密沿用既有文件快照策略，识别能力不构成完全无秘密的证明。文件内容按文字展示，不执行 HTML 或脚本。
+当前读取的摘要只证明所读字节，不代表历史原件、门禁通过或目标验收。
 
 ### 数据与读取预算
 

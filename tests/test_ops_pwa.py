@@ -83,6 +83,7 @@ def test_global_root_is_public_static_and_never_reflects_query_token(make_server
     with _open(base, "/") as response:
         plain = response.read()
         csp = response.headers["Content-Security-Policy"]
+        assert "frame-ancestors 'none'" in csp and "base-uri 'none'" in csp
     with _open(base, "/?token=" + TOKEN) as response:
         with_token = response.read()
     assert plain == with_token

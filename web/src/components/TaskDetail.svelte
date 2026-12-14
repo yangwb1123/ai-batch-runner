@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { tick, type Snippet } from 'svelte'
   import { IrisButton, IrisIcon } from '../lib/iris'
   import { sessionLabel } from '../lib/presentation'
   import type { Tasks } from '../lib/tasks'
@@ -19,7 +19,7 @@
   import type { DownloadTurn } from './ResultDownloads.svelte'
   import type { PromptReference } from '../lib/prompt-reuse'
   const tabs = [{ id: 'conversation', label: '对话' }, { id: 'results', label: '结果检查' }, { id: 'recap', label: '多轮回顾' }, { id: 'turns', label: '轮次记录' }, { id: 'events', label: '执行事件' }]
-  let { snapshot, prompt, write, cancel, close, change, send, act, selectTurn, turnSearch, turnNavigate, recapRead, loadEvents, appendReview, backupDraft, appendDraftFile, downloadTurn, reusePrompt }: {
+  let { snapshot, prompt, write, cancel, close, change, send, act, selectTurn, turnSearch, turnNavigate, recapRead, loadEvents, appendReview, backupDraft, appendDraftFile, downloadTurn, reusePrompt, followUpAction }: {
     snapshot: Tasks; prompt: string; write: boolean; cancel: boolean; close: boolean;
     change: (text: string) => boolean; send: () => Promise<void>;
     act: (kind: ActionKind, target: string, text?: string) => Promise<void>;
@@ -31,6 +31,7 @@
     appendDraftFile: (target: DraftTarget, text: string) => string
     downloadTurn: DownloadTurn
     reusePrompt: (reference: PromptReference, text: string) => string
+    followUpAction: Snippet
   } = $props()
   let tab = $state('conversation'), confirmed = $state(false), identity = '', opened = ''
   let panel = $state<HTMLElement>()
@@ -103,7 +104,9 @@
       {#snippet promptActions(pauseFollowing: () => void)}<PromptReuse {snapshot} append={reusePrompt} {pauseFollowing} />{/snippet}
       <div id="pane-conversation" role="tabpanel" aria-labelledby="tab-conversation"><TaskConversation events={snapshot.events} turn={snapshot.currentTurn ?? undefined} trimmed={snapshot.eventsTrimmed}
         more={snapshot.eventsMore} loading={snapshot.refreshing || snapshot.busy} load={loadEvents}
-        scope={conversationScope} readable={conversationReadable} routeHash={conversationRoute} {promptActions} /></div>
+        scope={conversationScope} readable={conversationReadable} routeHash={conversationRoute} {promptActions} />
+        {@render followUpAction()}
+      </div>
     {:else if tab === 'results'}
       <div id="pane-results" role="tabpanel" aria-labelledby="tab-results"><TaskResults {snapshot} load={loadEvents} {append} {downloadTurn} /></div>
     {:else if tab === 'recap'}

@@ -93,7 +93,12 @@ def _json_body(handler: BaseHTTPRequestHandler, maximum: int = 32 * 1024) -> dic
     return value
 
 
-def _token_from_args(args) -> str:
+def _token_from_args(args, access_token: str | None = None) -> str:
+    if access_token is not None:
+        from .web_token import checked_token
+        if not isinstance(access_token, str):
+            raise ValueError("invalid in-memory operations access token")
+        return checked_token(access_token)
     value = str(args.token or os.environ.get("PBATCH_OPS_TOKEN", "")).strip()
     if value:
         return value
@@ -154,7 +159,13 @@ class OpsHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        from .task_center_routes import serve_projection
+        if serve_projection(self, parsed.path, _json_response):
+            return
         query = parse_qs(parsed.query)
+        if self._workspace_path(parsed.path):
+            self._workspace_request("GET", parsed.path, query)
+            return
         has_suffix = "?" in self.path or "#" in self.path
         public = ops_pwa.public_get(parsed.path, has_suffix, self.global_tasks)
         if public is not None:
@@ -215,21 +226,26 @@ class OpsHandler(BaseHTTPRequestHandler):
             return
         from .task_center import detail, snapshot
         source = _q(query, "source")
+        context = self._task_context()
         for kind in ("goals", "intents", "repairs", "resources", "feedback"):
             if route == "/api/" + kind or route.startswith("/api/" + kind + "/"):
                 self._get_records(route, source, kind)
                 return
         if route == "/api/tasks":
-            _json_response(self, snapshot(_qi(query, "limit", 100, 200), source))
+            _json_response(self, snapshot(_qi(query, "limit", 100, 200), source, **context))
             return
         task_id = unquote(route[len("/api/tasks/"):])
         if len(task_id) != 35 or not task_id.startswith("tc-"):
             raise ValueError("invalid task identity")
-        value = detail(task_id, source)
+        value = detail(task_id, source, **context)
         if value is None:
             _error(self, "task not found in the bounded recent window", 404)
         else:
             _json_response(self, value)
+
+    def _task_context(self) -> dict:
+        preferred = getattr(self.server, "task_source", None)
+        return {"preferred_source": preferred} if preferred is not None else {}
 
     def _get_records(self, route: str, source: str, kind: str) -> None:
         from .task_center import snapshot
@@ -244,7 +260,7 @@ class OpsHandler(BaseHTTPRequestHandler):
                    "resources": RESOURCE_PATTERN, "feedback": FEEDBACK_PATTERN}[kind]
         if key and not pattern.fullmatch(key):
             raise ValueError("invalid " + kind[:-1] + " identity")
-        view = snapshot(source_id=source)
+        view = snapshot(source_id=source, **self._task_context())
         if route == prefix:
             _json_response(self, {"schema_version": 1, kind: view[kind],
                                   "diagnostics": view["diagnostics"]})
@@ -293,7 +309,13 @@ class OpsHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        from .task_center_routes import serve_projection
+        if serve_projection(self, parsed.path, _json_response):
+            return
         query = parse_qs(parsed.query)
+        if self._workspace_path(parsed.path):
+            self._workspace_request("POST", parsed.path, query)
+            return
         if not _check_token(self, self.token, query):
             _error(self, "unauthorized", 401)
             return
@@ -331,6 +353,19 @@ class OpsHandler(BaseHTTPRequestHandler):
         except RuntimeError as exc:
             _error(self, str(exc), 409)
 
+    @staticmethod
+    def _workspace_path(path: str) -> bool:
+        return path == "/api/workspace-control" or path.startswith("/api/workspace-control/")
+
+    def _workspace_request(self, method: str, path: str, query: dict) -> None:
+        if not hasattr(self.server, 'workspace_token'):
+            _json_response(self, {'error': {'code': 'route_not_found',
+                'message': 'workspace control is not installed on this server'}}, 404)
+            return
+        from .workspace_control_http import handle
+        status, payload = handle(self, method, path, query)
+        _json_response(self, payload, status)
+
     def _sessions(self) -> Optional[MobileSessionManager]:
         return type(self).control
 
@@ -360,6 +395,8 @@ def _serve_parser() -> argparse.ArgumentParser:
                         help="开启受保护的移动会话/发送指令 API")
     parser.add_argument("--global", dest="global_tasks", action="store_true",
                         help="全局任务中心（只读，要求 token）")
+    parser.add_argument("--include-current", action="store_true",
+                        help="在全局观察窗口优先保留启动目录的 runtime；不写来源登记")
     parser.add_argument("--agent", default=config.AGENT_BIN,
                         help="control session 使用的 agent（仅服务端配置）")
     parser.add_argument("--model", default=config.AGENT_DEFAULT_MODEL)
@@ -373,12 +410,14 @@ def _serve_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _serve_options(args, parser: argparse.ArgumentParser) -> str:
+def _serve_options(args, parser: argparse.ArgumentParser, access_token: str | None = None) -> str:
     try:
-        token = _token_from_args(args)
+        token = _token_from_args(args, access_token)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     remote = not _is_loopback(args.host)
+    if getattr(args, 'include_current', False) and not args.global_tasks:
+        parser.error("--include-current requires --global")
     if args.global_tasks and args.control:
         parser.error("--global is read-only and cannot be combined with --control")
     if (args.control or args.global_tasks or remote) and not token:
@@ -402,41 +441,56 @@ def _control_manager(args, cwd: str, parser: argparse.ArgumentParser):
         parser.error(str(exc))
 
 
-def _run_server(args, cwd: str, token: str, manager) -> None:
+def _run_server(args, cwd: str, token: str, manager, *, workspace_control: bool = False,
+                public_origin: str = '') -> None:
+    from . import workspace_web_server
     OpsHandler.data_dir = str(config.data_dir(cwd))
     OpsHandler.cwd, OpsHandler.token, OpsHandler.control = cwd, token, manager
     OpsHandler.global_tasks = args.global_tasks
     server = None
     try:
         server = ThreadingHTTPServer((args.host, args.port), OpsHandler)
+        if getattr(args, 'include_current', False):
+            from .task_sources import source
+            server.task_source = source(Path(cwd).name[:128], OpsHandler.data_dir, cwd)
         if args.tls_cert:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(args.tls_cert, args.tls_key)
             server.socket = context.wrap_socket(server.socket, server_side=True)
+        workspace_web_server.attach(server, args, cwd, token, enabled=workspace_control,
+                                    public_origin=public_origin)
         scheme = "https" if args.tls_cert else "http"
-        mode = "control" if manager is not None else "read-only"
-        print(f"ops serve: {scheme}://{args.host}:{args.port}/  "
-              f"(data_dir={OpsHandler.data_dir}, token={'on' if token else 'off'}, {mode})")
+        mode = "workspace-control" if workspace_control else "control" if manager is not None else "read-only"
+        url = getattr(server, 'workspace_origin', f'{scheme}://{args.host}:{server.server_port}')
+        print(f"ops serve: {url}/  "
+              f"(data_dir={OpsHandler.data_dir}, token={'on' if token else 'off'}, {mode})", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             print("\nops serve stopped")
     finally:
         if server is not None:
+            workspace_web_server.close(server)
             server.server_close()
         OpsHandler.control = None
         OpsHandler.global_tasks = False
 
 
-def serve_main(argv: Optional[list[str]] = None) -> int:
+def serve_main(argv: Optional[list[str]] = None, *, access_token: str | None = None,
+               workspace_control: bool = False, public_origin: str = '') -> int:
     """Start the local operations page and optional mobile control plane."""
     parser = _serve_parser()
     args = parser.parse_args(argv)
-    token = _serve_options(args, parser)
+    if type(workspace_control) is not bool:
+        parser.error('workspace control must be explicitly enabled or disabled')
+    token = _serve_options(args, parser, access_token)
     cwd = os.getcwd()
     manager = _control_manager(args, cwd, parser)
     try:
-        _run_server(args, cwd, token, manager)
+        if workspace_control:
+            _run_server(args, cwd, token, manager, workspace_control=True, public_origin=public_origin)
+        else:
+            _run_server(args, cwd, token, manager)
     finally:
         if manager is not None:
             manager.close()

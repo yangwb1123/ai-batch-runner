@@ -12,3 +12,5 @@
 .catalog-pagination { display: grid; gap: 12px; }
 .catalog-page-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .catalog-page-actions > button { flex: 1; }
+.catalog-observe-choice { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 13px; }
+.catalog-observe-choice input { accent-color: var(--iris-primary); inline-size: 16px; block-size: 16px; }

@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import re
 from dataclasses import replace
 from email.message import Message
 from types import SimpleNamespace
@@ -21,11 +22,36 @@ def test_tenant_metadata_policy_never_reads_task_content_or_writes(control, sign
     server.auth = server.web.auth = readers(signed[2])
     cookie, access = authenticated(call)
     assert access["mode"] == "control" and not access["task_access"] and not access["scopes"]
+    assert "instance_scope" not in access
     assert call("/web/api/instances", cookie=cookie)[0] == 200
     assert call("/web/api/session-operations", cookie=cookie)[0] == 403
     assert submit(call, cookie, access, "/web/api/instances/alpha/sessions", {"name": "wrong"})[0] == 403
     assert call("/web/api/sessions", cookie=cookie)[0] == 200
     assert not store.session_requests("team", "alpha", 1)
+
+
+def test_access_instance_scope_tracks_only_the_grant_in_each_browser_session(control):
+    call, server, *_ = control
+    grant = server.auth.grants[0]
+    server.auth.grants[0] = replace(grant, instances=frozenset({"alpha", "beta"}))
+    cookie, broader = authenticated(call)
+    _, another_session = authenticated(call)
+    assert re.fullmatch(r"[a-f0-9]{64}", broader["instance_scope"])
+    assert another_session["instance_scope"] != broader["instance_scope"]
+    assert "instances" not in broader
+
+    def read_access():
+        status, _, body = call("/web/api/access", cookie=cookie)
+        assert status == 200
+        return json.loads(body)["data"]
+
+    assert read_access() == broader
+    server.auth.grants[0] = replace(grant, instances=frozenset({"alpha"}))
+    narrower = read_access()
+    assert narrower["context"] == broader["context"] and narrower["scopes"] == broader["scopes"]
+    assert narrower["task_access"] is True
+    assert narrower["instance_scope"] != broader["instance_scope"]
+    assert read_access() == narrower
 
 
 def test_membership_gate_denies_capability_projection_and_commands(control):

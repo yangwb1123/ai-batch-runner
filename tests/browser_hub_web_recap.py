@@ -12,7 +12,7 @@ from playwright.sync_api import expect
 
 from pbatch.hub_store_helpers import append_event_tx
 from browser_hub_web_support import controlled_hub, task_page, create_task, send_prompt, until
-from browser_hub_web_follow import browser_posts, external_finish, fixed_link, mode
+from browser_hub_web_follow import browser_posts, external_finish, fixed_link, live_link, mode
 from browser_hub_web_history import history_panel, history_rows, query_of, search_history
 from test_hub_auth import signed
 from test_hub_web import web_env
@@ -384,6 +384,83 @@ def test_recap_stops_at_one_hundred_events_per_turn_and_does_not_claim_no_reply(
         expect(card).not_to_contain_text("较早事件未保留")
     assert_two_pages_per_seed(reads, identifiers)
     assert writes == [] and len(runtimes[0].prompts) == 1
+
+
+def observe_tasks(page, *names):
+    page.get_by_role("button", name="批量观察", exact=True).click()
+    panel = page.get_by_role("region", name="批量观察工作区", exact=True)
+    for name in names:
+        page.get_by_role("checkbox", name=f"加入批量观察 {name}", exact=True).check()
+    return panel, panel.get_by_role("button", name="读取所选任务产出", exact=True)
+
+
+def test_batch_observation_reads_selected_replies_then_opens_exact_task_draft(task_page):
+    page, _, store, runtimes = task_page
+    finished, running = "finished-review-task", "running-review-task"
+    session = create_task(page, store, finished)
+    finish_recap_turn(task_page, session, "first output request", "superseded review reply")
+    reply, live_reply = "latest reply from the finished task", "in-progress reply from the running task"
+    turn = finish_recap_turn(task_page, session, "newer output request", reply)
+    draft = "preserve the current draft from this exact session"
+    page.get_by_label("发送下一条指令").fill(draft)
+    other = create_task(page, store, running)
+    active = send_prompt(page, store, runtimes, other, "running task request")
+    runtimes[1].emit("message.delta", {"item_id": "same-provider-item", "text": live_reply})
+    expect(page.get_by_label("任务对话", exact=True)).to_contain_text(live_reply)
+    reads, writes = [], browser_posts(page)
+    page.on("request", lambda request: reads.append(request.url)
+            if request.method == "GET" and f"/web/api/sessions/{session}/" in request.url else None)
+    panel, read = observe_tasks(page, finished, running)
+    assert reads == []
+    read.click()
+    first = panel.get_by_role("region", name=f"任务产出 {finished}", exact=True)
+    second = panel.get_by_role("region", name=f"任务产出 {running}", exact=True)
+    for card, own, foreign, target in [(first, reply, live_reply, turn), (second, live_reply, reply, active)]:
+        expect(card).to_contain_text(own)
+        expect(card).to_contain_text(target)
+        expect(card).not_to_contain_text(foreign)
+    expect(panel).not_to_contain_text("superseded review reply")
+    assert any(query_of(url).get("turn_id") == turn for url in reads)
+    panel.get_by_role("button", name="准备 Agent 审阅", exact=True).click()
+    briefing = panel.get_by_role("textbox", name=re.compile(r"^Agent 审阅简报"))
+    for reference in (session, turn, other, active, reply, live_reply):
+        expect(briefing).to_have_value(re.compile(re.escape(reference)))
+    second.get_by_role("button", name="查看轮次", exact=True).click()
+    expect(page).to_have_url(re.compile(rf"#tasks/{re.escape(other)}/turns/{re.escape(active)}$"))
+    expect(mode(page)).to_contain_text("固定查看此轮")
+    panel, read = observe_tasks(page, finished)
+    read.click()
+    first.get_by_role("button", name="调整下一步", exact=True).click()
+    live_link(page, session)
+    expect(page.get_by_label("发送下一条指令")).to_have_value(draft)
+    assert writes == [] and [len(runtime.prompts) for runtime in runtimes] == [2, 1]
+    page.get_by_role("button", name="发送指令", exact=True).click()
+    until(lambda: draft in runtimes[0].prompts)
+    assert len(writes) == 1 and writes[0].endswith(f"/web/api/sessions/{session}/turns")
+
+
+def test_read_only_batch_clears_replies_when_authority_is_revoked(task_page, web_env):
+    page, _, store, _ = task_page
+    name, empty = "batch-read-only-task", "batch-task-with-no-turn"
+    session = create_task(page, store, name)
+    reply = "protected read-only task reply"
+    finish_recap_turn(task_page, session, "record a protected reply", reply)
+    create_task(page, store, empty)
+    web_env[1].grants = [replace(grant, scopes=grant.scopes - {"agent.sessions:write", "agent.turns:cancel"})
+                         if grant.kind == "user" else grant for grant in web_env[1].grants]
+    writes = browser_posts(page)
+    page.reload()
+    panel, read = observe_tasks(page, name, empty)
+    read.click()
+    card = panel.get_by_role("region", name=f"任务产出 {name}", exact=True)
+    expect(card).to_contain_text(reply)
+    expect(panel.get_by_role("region", name=f"任务产出 {empty}", exact=True)).to_contain_text("尚无已记录的轮次")
+    expect(card.get_by_role("button", name="调整下一步", exact=True)).to_have_count(0)
+    web_env[1].grants = [grant for grant in web_env[1].grants if grant.kind == "gateway"]
+    page.get_by_role("button", name="刷新任务现场", exact=True).click()
+    expect(card).to_have_count(0)
+    expect(page.locator("body")).not_to_contain_text(reply)
+    assert writes == []
 
 
 def test_global_recap_byte_budget_exposes_trimmed_earlier_events(task_page):

@@ -3,10 +3,12 @@
   import { sessionLabel, heartbeat, localTime } from '../lib/presentation'
   import type { Instance } from '../lib/api'
   import type { CatalogQuery, CatalogEntry } from '../lib/task-catalog'
+  import { BATCH_TASKS } from '../lib/task-recap'
   import '../catalog.css'
-  let { rows, instances, selected, query, page, hasNext, hasPrevious, readable, disabled, refreshing, chooseQuery, navigate, open, create }: {
+  let { rows, instances, selected, query, page, hasNext, hasPrevious, readable, disabled, refreshing, observe, batchSelection, toggleBatch, chooseQuery, navigate, open, create }: {
     rows: CatalogEntry[]; instances: Instance[]; selected: string; query: CatalogQuery;
     page: number; hasNext: boolean; hasPrevious: boolean; readable: boolean; disabled: boolean; refreshing: boolean;
+    observe: boolean; batchSelection: string[]; toggleBatch: (id: string) => void;
     chooseQuery: (query: CatalogQuery) => void; navigate: (direction: 'first' | 'previous' | 'next') => void;
     open: (id: string) => void; create: () => void
   } = $props()
@@ -58,7 +60,16 @@
         <span class="catalog-outcome" data-state={row.latest_turn?.state}>最近执行：{row.latest_turn ? recent(row.latest_turn.state) : '尚未执行'}</span>
         {#if row.latest_turn}<span class="record-meta catalog-updated">{localTime(row.latest_turn.updated_at)}</span>{/if}
         <span class="record-meta task-list-id">{row.session_id}</span>
-      </button></li>
+      </button>
+        {#if observe}
+          <label class="catalog-observe-choice">
+            <input type="checkbox" aria-label={`加入批量观察 ${row.name || row.session_id}`}
+              checked={batchSelection.includes(row.session_id)} onchange={() => toggleBatch(row.session_id)}
+              disabled={unavailable || (batchSelection.length >= BATCH_TASKS && !batchSelection.includes(row.session_id))} />
+            加入观察
+          </label>
+        {/if}
+      </li>
     {:else}<li class="task-list-empty"><IrisIcon name="inbox" size={24} /><strong>{emptyTitle}</strong>
       <p>{!readable ? '登录并获得项目任务权限后，在这里开始工作。' : disabled || refreshing ? '正在核对当前查询和任务状态。' : filtered ? '试试其他关键词、项目或状态。' : page > 1 ? '任务状态可能已变化，可以返回上一页或首页。' : '选择在线项目，创建任务后即可发送目标。'}</p></li>{/each}
   </ul>

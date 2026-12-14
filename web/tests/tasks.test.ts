@@ -4,6 +4,8 @@ import { createTasks } from '../src/lib/tasks'
 import { prepareAction, taskRequest } from '../src/lib/task-api'
 import { accessRecord, eventPage } from '../src/lib/task-models'
 import type { Fetcher } from '../src/lib/api'
+import { batchReviewTargets, turnHandoffMatches, turnHandoffSource, turnHandoffTargets } from '../src/lib/task-recap'
+import { pause } from './task-fixture'
 
 const access = { mode: 'control', task_access: true, context: 'a'.repeat(64),
   scopes: ['agent.instances:read', 'agent.sessions:read', 'agent.sessions:write', 'agent.turns:cancel'] } as const
@@ -186,4 +188,265 @@ test('a disposed task pane cannot publish a late read or issue a write', async (
   // Access is read before any sensitive list; disposal cancels that whole read window.
   expect(calls).toBe(1)
   expect(get(tasks)).toMatchObject({ access: null, instances: [], detail: null, receipt: null })
+})
+
+const existingMetadata = { session_id: 'existing-session', instance_id: 'alpha', name: '<script>existing</script>',
+  project_id: 'existing-project', status: 'idle', online: true, updated_at: 1700000000 }
+
+function metadataFixture(mode: 'read_only' | 'control', paths: string[], changed: () => boolean = () => false): Fetcher {
+  return async (url, init) => {
+    const path = String(url); paths.push(path)
+    expect(init?.method ?? 'GET').toBe('GET')
+    if (path === '/web/api/access') return json({ data: { mode, task_access: false, scopes: [],
+      context: (changed() ? 'b' : 'a').repeat(64) } })
+    if (path === '/web/api/instances?limit=100') return json({ data: [{ instance_id: 'alpha' }] })
+    if (path === '/web/api/sessions?limit=100') return json({ data: [existingMetadata] })
+    throw Error('Metadata-only readers must not request task content or operation history')
+  }
+}
+
+test.each(['read_only', 'control'] as const)('%s metadata readers retain existing sessions without reading task content', async (mode) => {
+  const paths: string[] = [], tasks = createTasks({ fetcher: metadataFixture(mode, paths) })
+  try {
+    await tasks.refresh()
+    expect(get(tasks)).toMatchObject({ access: { mode, task_access: false }, sessions: [existingMetadata],
+      catalog: null, selectedSession: '', detail: null, turns: null, events: null, operations: null })
+    expect(paths.sort()).toEqual(['/web/api/access', '/web/api/access',
+      '/web/api/instances?limit=100', '/web/api/sessions?limit=100'].sort())
+  } finally { tasks.dispose() }
+})
+
+test('a changed closing metadata identity cannot publish the earlier session window', async () => {
+  const paths: string[] = []
+  let accessCalls = 0
+  const tasks = createTasks({ fetcher: metadataFixture('read_only', paths, () => ++accessCalls > 1) })
+  try {
+    await tasks.refresh()
+    expect(get(tasks)).toMatchObject({ access: null, sessions: [], catalog: null, detail: null })
+    expect(get(tasks).problem).not.toBe('')
+  } finally { tasks.dispose() }
+})
+
+test('metadata read denial clears a previously visible session instead of retaining old rows', async () => {
+  const paths: string[] = [], base = metadataFixture('read_only', paths)
+  let denied = false
+  const tasks = createTasks({ fetcher: (url, init) => denied && String(url).includes('/sessions?')
+    ? Promise.resolve(json({}, 403)) : base(url, init) })
+  try {
+    await tasks.refresh()
+    expect(get(tasks).sessions[0]?.session_id).toBe(existingMetadata.session_id)
+    denied = true; await tasks.refresh()
+    expect(get(tasks)).toMatchObject({ access: null, sessions: [], catalog: null, detail: null })
+  } finally { tasks.dispose() }
+})
+
+function handoffFixture(override: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined = () => undefined) {
+  const sessions = [
+    { ...detail, name: 'source', project_id: 'team space' },
+    { ...detail, session_id: 'session-b', name: 'reviewer', project_id: 'team space', status: 'running', active_turn_id: 'active-b' },
+    { ...detail, session_id: 'session-c', name: 'other source', project_id: 'team space' },
+    { ...detail, session_id: 'session-d', instance_id: 'beta', project_id: 'team space' },
+    { ...detail, session_id: 'session-e', project_id: 'team\nspace' },
+    { ...detail, session_id: 'session-f', project_id: 'team space', status: 'closing' },
+    { ...detail, session_id: 'session-g', project_id: 'team space', online: false },
+    { ...detail, session_id: 'session-h', project_id: '' },
+  ]
+  const paths: string[] = [], catalog = sessions.map((row) => ({ ...row, updated_at: 1700000000, category: 'idle', latest_turn: null }))
+  const tasks = createTasks({ fetcher: async (url, init) => {
+    const path = String(url)
+    paths.push(path)
+    const result = override(path, init)
+    if (result) return result
+    expect(init?.method ?? 'GET').toBe('GET')
+    if (path.includes('/task-sessions?')) return json({ data: catalog, next_cursor: '' })
+    if (path.includes('/turns?')) return json({ data: [], next_cursor: '' })
+    const session = sessions.find((row) => path === '/web/api/sessions/' + row.session_id)
+    return session ? json({ data: session }) : fixture()(url, init)
+  } })
+  async function prepare(...ids: string[]) {
+    await tasks.refresh()
+    for (const id of ids) tasks.toggleBatch(id)
+    await tasks.batchRead()
+    paths.length = 0
+    return get(tasks).batch!
+  }
+  return { tasks, prepare, paths, catalog, sessions }
+}
+
+test('handoff verifies a current same-project target, even while its own turn is active', async () => {
+  const data = handoffFixture()
+  try {
+    const batch = await data.prepare('session-a', 'session-c')
+    expect(batchReviewTargets(batch, get(data.tasks).catalog).map((row) => row.session_id)).toEqual(['session-a', 'session-b', 'session-c'])
+    const target = await data.tasks.verifyBatchHandoff(batch, 'session-b')
+    expect(target).toMatchObject({ session_id: 'session-b', instance_id: 'alpha', project_id: 'team space', active_turn_id: 'active-b' })
+    expect(data.paths).toEqual(['/web/api/access', '/web/api/sessions/session-b', '/web/api/task-sessions?limit=20&state=all', '/web/api/access'])
+    expect(get(data.tasks).batch).toBe(batch)
+    expect(get(data.tasks)).toMatchObject({ selectedSession: '', pending: null, outcome: 'none' })
+  } finally { data.tasks.dispose() }
+})
+
+test.each(['session-d', 'session-e', 'session-h'])('handoff rejects mixed workspace or absent project for %s before network requests', async (id) => {
+  const data = handoffFixture()
+  try {
+    const batch = await data.prepare('session-a', id)
+    expect(batchReviewTargets(batch, get(data.tasks).catalog)).toEqual([])
+    expect(await data.tasks.verifyBatchHandoff(batch, 'session-b')).toBeNull()
+    expect(data.paths).toEqual([])
+  } finally { data.tasks.dispose() }
+})
+
+test.each(['session-a', 'session-b'])('handoff checks %s in the closing catalog with the same permission scopes', async (omitted) => {
+  let narrowed = false
+  const data = handoffFixture((path) => narrowed && path.includes('/task-sessions?')
+    ? json({ data: data.catalog.filter((row) => row.session_id !== omitted), next_cursor: '' }) : undefined)
+  try {
+    const batch = await data.prepare('session-a')
+    narrowed = true
+    expect(await data.tasks.verifyBatchHandoff(batch, 'session-b')).toBeNull()
+    expect(get(data.tasks).access?.context).toBe(access.context)
+    expect(get(data.tasks).batch).toBe(omitted === 'session-a' ? null : batch)
+  } finally { data.tasks.dispose() }
+})
+
+test.each([
+  { session_id: 'session-c' }, { instance_id: 'beta' }, { project_id: 'team\nspace' },
+  { online: false }, { controllable: false }, { frozen: true }, { status: 'closing' }, { status: 'closed' },
+])('handoff rejects contradictory destination detail %j', async (change) => {
+  const data = handoffFixture((path) => path === '/web/api/sessions/session-b'
+    ? json({ data: { ...data.sessions[1], ...change } }) : undefined)
+  try {
+    const batch = await data.prepare('session-a')
+    expect(await data.tasks.verifyBatchHandoff(batch, 'session-b')).toBeNull()
+    expect(get(data.tasks).selectedSession).toBe('')
+  } finally { data.tasks.dispose() }
+})
+
+test.each(['hidden', 'new catalog', 'new selection'])('handoff discards a late verification after %s', async (changed) => {
+  let release: ((response: Response) => void) | undefined, verifying: AbortSignal | undefined
+  const data = handoffFixture((path, init) => {
+    if (path !== '/web/api/sessions/session-b') return
+    verifying = init?.signal as AbortSignal
+    return new Promise<Response>((resolve) => { release = resolve })
+  })
+  try {
+    const batch = await data.prepare('session-a')
+    const pending = data.tasks.verifyBatchHandoff(batch, 'session-b')
+    await pause()
+    expect(release).toBeDefined()
+    if (changed === 'hidden') data.tasks.setActive(false)
+    else if (changed === 'new catalog') await data.tasks.catalogSearch({ q: 'other', instance_id: '', state: 'all' })
+    else data.tasks.toggleBatch('session-c')
+    expect(verifying?.aborted).toBe(changed !== 'new selection')
+    release!(json({ data: data.sessions[1] }))
+    expect(await pending).toBeNull()
+    expect(get(data.tasks)).toMatchObject({ batch: null, refreshing: false })
+  } finally { release?.(json({}, 403)); data.tasks.dispose() }
+})
+
+test('handoff with authority revoked in the closing check exposes no destination', async () => {
+  let checking = false, checks = 0
+  const data = handoffFixture((path) => checking && path === '/web/api/access' && ++checks > 1
+    ? json({ data: { ...access, scopes: access.scopes.slice(0, 2) } }) : undefined)
+  try {
+    const batch = await data.prepare('session-a')
+    checking = true
+    expect(await data.tasks.verifyBatchHandoff(batch, 'session-b')).toBeNull()
+    expect(checks).toBe(2)
+    expect(get(data.tasks)).toMatchObject({ access: null, batch: null, batchSelection: [] })
+  } finally { data.tasks.dispose() }
+})
+
+function turnHandoffFixture(override: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined = () => undefined) {
+  const turn = { turn_id: 'fixed-turn', session_id: 'session-a', instance_id: 'alpha', state: 'failed',
+    created_at: 1700000000, updated_at: 1700000001, prompt: 'exact source', prompt_truncated: false }
+  const exact = '/web/api/sessions/session-a/turns?limit=1&turn_id=fixed-turn'
+  const data = handoffFixture((path, init) => {
+    const response = override(path, init)
+    if (response) return response
+    if (path === exact) return json({ data: [turn], next_cursor: '' })
+    if (path === '/web/api/turns/fixed-turn') return json({ data: turn })
+  })
+  // The fixed source is outside this catalog's authorized display window.
+  const sourceRow = data.catalog.shift()!
+  async function openSource() {
+    await data.tasks.refresh()
+    await data.tasks.openTarget('session-a', 'fixed-turn')
+    data.paths.length = 0
+    const source = turnHandoffSource(get(data.tasks))
+    expect(source).not.toBeNull()
+    return source!
+  }
+  return { ...data, turn, exact, sourceRow, openSource }
+}
+
+test.each(['failed', 'running'])('handoff revalidates a fixed %s source outside catalog without refetching evidence', async (state) => {
+  const data = turnHandoffFixture()
+  try {
+    data.turn.state = state
+    const source = await data.openSource()
+    expect(source).toEqual({ epoch: 0, context: access.context, session: 'session-a', instance: 'alpha', project: 'team space', turn: 'fixed-turn' })
+    expect(Object.isFrozen(source)).toBeTrue()
+    expect(turnHandoffTargets(source, get(data.tasks).catalog).map((row) => row.session_id)).toEqual(['session-b', 'session-c'])
+    expect(await data.tasks.verifyTurnHandoff(source, 'session-b')).toMatchObject({ session_id: 'session-b', active_turn_id: 'active-b' })
+    expect(data.paths).toEqual(['/web/api/access', '/web/api/sessions/session-b', '/web/api/sessions/session-a', data.exact,
+      '/web/api/task-sessions?limit=20&state=all', '/web/api/access'])
+    expect(turnHandoffMatches(get(data.tasks), source)).toBeTrue()
+    expect(turnHandoffSource({ ...get(data.tasks), turnMode: 'live' })).toBeNull()
+    expect(turnHandoffSource({ ...get(data.tasks), events: null })).toBeNull()
+  } finally { data.tasks.dispose() }
+})
+
+test('the same source session can be explicitly chosen only when eligible in the current catalog', async () => {
+  const data = turnHandoffFixture()
+  try {
+    data.catalog.unshift(data.sourceRow)
+    const source = await data.openSource()
+    expect(await data.tasks.verifyTurnHandoff(source, 'session-a')).toMatchObject({ session_id: 'session-a' })
+    expect(data.paths.filter((path) => path === '/web/api/sessions/session-a')).toHaveLength(1)
+  } finally { data.tasks.dispose() }
+})
+
+test.each(['project alias', 'source denied', 'missing turn', 'wrong turn', 'wrong instance', 'cursor'])('handoff rejects an exact source with %s', async (problem) => {
+  let checking = false
+  const data = turnHandoffFixture((path) => {
+    if (!checking) return
+    if (path === '/web/api/sessions/session-a' && problem === 'source denied') return json({}, 403)
+    if (path === '/web/api/sessions/session-a' && problem === 'project alias') return json({ data: { ...data.sessions[0], project_id: 'team\nspace' } })
+    if (path !== data.exact) return
+    if (problem === 'missing turn') return json({ data: [], next_cursor: '' })
+    if (problem === 'wrong turn') return json({ data: [{ ...data.turn, turn_id: 'new-turn' }], next_cursor: '' })
+    if (problem === 'wrong instance') return json({ data: [{ ...data.turn, instance_id: 'beta' }], next_cursor: '' })
+    if (problem === 'cursor') return json({ data: [data.turn], next_cursor: 'invented' })
+  })
+  try {
+    const source = await data.openSource()
+    checking = true
+    expect(await data.tasks.verifyTurnHandoff(source, 'session-b')).toBeNull()
+    expect(turnHandoffMatches(get(data.tasks), source)).toBeFalse()
+    expect(data.paths.some((path) => path.includes('/events?'))).toBeFalse()
+  } finally { data.tasks.dispose() }
+})
+
+test.each(['hidden', 'return live'])('handoff drops a delayed exact turn response after %s', async (reason) => {
+  let checking = false, release: ((response: Response) => void) | undefined, verifying: AbortSignal | undefined
+  const data = turnHandoffFixture((path, init) => {
+    if (checking && path === data.exact) {
+      verifying = init?.signal as AbortSignal
+      return new Promise<Response>((resolve) => { release = resolve })
+    }
+  })
+  try {
+    const source = await data.openSource()
+    checking = true
+    const pending = data.tasks.verifyTurnHandoff(source, 'session-b')
+    await pause()
+    expect(release).toBeDefined()
+    checking = false
+    if (reason === 'hidden') data.tasks.setActive(false)
+    else await data.tasks.returnToLive()
+    expect(verifying?.aborted).toBeTrue()
+    release!(json({ data: [data.turn], next_cursor: '' }))
+    expect(await pending).toBeNull()
+  } finally { release?.(json({}, 403)); data.tasks.dispose() }
 })

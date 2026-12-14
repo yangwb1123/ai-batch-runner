@@ -14,6 +14,7 @@ _ROUTES = {
     r"/web/api/access": ("GET",),
     r"/web/api/session-operations": ("GET",),
     r"/web/api/task-sessions": ("GET",),
+    r"/web/api/dispatch-history": ("GET",),
     r"/web/api/(?:sessions|turns|session-requests|session-close-requests)/[^/]+": ("GET",),
     r"/web/api/sessions/[^/]+/events": ("GET",),
     r"/web/api/instances/[^/]+/sessions": ("POST",),
@@ -29,6 +30,8 @@ def route_methods(path):
 
 
 def _query(path, query, method):
+    if path == "/web/api/dispatch-history":
+        return query  # Both transports share the dispatch history query contract.
     allowed = set()
     tasks = path == "/web/api/task-sessions"
     history = method == "GET" and re.fullmatch(r"/web/api/sessions/[^/]+/turns", path)
@@ -120,6 +123,10 @@ def handle(handler, web, method, path, query, key):
     if path == "/web/api/task-sessions":
         from .hub_task_sessions import validate_read_headers
         validate_read_headers(PREFIX + "/task-sessions", handler.headers)
+    dispatch_history = path == "/web/api/dispatch-history"
+    if dispatch_history:
+        from .hub_dispatch_history import validate_read_headers
+        validate_read_headers(handler.headers)
     if path == "/web/api/access":
         principal = web.principal(key)
         if handler.server.service.identity is not None:
@@ -135,4 +142,6 @@ def handle(handler, web, method, path, query, key):
         principal = web.principal(key, control=True)  # Revoke/logout during body upload must win.
     target = PREFIX + path[len("/web/api"):]
     status, payload = handler.server.service.dispatch(method, target, query, body, principal, idem)
+    if dispatch_history and web.principal(key, control=True) != principal:
+        raise HubAccessError("web_context_changed", "dispatch history authorization changed")
     handler._write(status, payload)

@@ -72,6 +72,9 @@ def flush_outbox(gateway) -> DeliveryResult:
         if gateway._stop.is_set():
             return DeliveryResult()
         rows = gateway._store.pending_events(limit=32)
+    if gateway._event_batch_version == 1:
+        from .hub_gateway_batch import flush_batches
+        return flush_batches(gateway, rows, deadline, _rejected_event)
     for row in rows:
         with gateway._session_lock:
             if gateway._stop.is_set():

@@ -6,8 +6,10 @@ every request reuses HubAuth, then HubService's tenant/resource/membership gates
 
 from __future__ import annotations
 
-import secrets
+import hmac
+import json
 import re
+import secrets
 import threading
 import time
 from dataclasses import dataclass, field
@@ -17,6 +19,7 @@ from .hub_auth import WEB_READ_SCOPES as READ_SCOPES
 from .hub_errors import HubAccessError
 from .hub_file_snapshot_models import READ_SCOPE as FILE_READ_SCOPE
 from .hub_jwks import _https_url
+from .hub_web_local_tasks import LocalTasks
 
 PENDING_TTL = 600
 SESSION_TTL = 1800
@@ -35,8 +38,9 @@ def _feature_flags(config):
 def _configuration(settings, auth):
     config = settings["web"]
     required = {"public_origin", "client_id", "tenant_id"}
-    if not isinstance(config, dict) or not required <= set(config) or set(config) - required - {"control", "file_snapshots"}:
-        raise ValueError("web requires public_origin, client_id, tenant_id and optional control/file_snapshots")
+    if not isinstance(config, dict) or not required <= set(config) or set(config) - required - {
+            "control", "file_snapshots", "local_tasks"}:
+        raise ValueError("web requires public_origin, client_id and tenant_id with known optional settings")
     _feature_flags(config)
     for value in (config[name] for name in required):
         if (not isinstance(value, str) or not 1 <= len(value) <= 256
@@ -73,6 +77,7 @@ class HubWeb:
         self.client_id, self.tenant_id = config["client_id"], config["tenant_id"]
         self.control = config.get("control", False)
         self.file_snapshots = config.get("file_snapshots", False)
+        self.local_tasks = LocalTasks(config["local_tasks"]) if "local_tasks" in config else None
         self.auth, self._clock = auth, clock
         self._sdk, self._sdk_error = Snaplink, SSOError
         issuer = _https_url(settings["auth"]["issuer"], "web issuer")
@@ -193,6 +198,10 @@ class HubWeb:
                 "task_access": principal is not None,
                 "scopes": sorted(principal.scopes.intersection(scopes)) if principal else [],
                 "context": self.context(key)}
+        if principal is not None:
+            instances = json.dumps(sorted(principal.instances), separators=(",", ":")).encode("ascii")
+            access["instance_scope"] = hmac.digest(
+                key.encode("ascii"), b"abr-web-instance-scope-v1\0" + instances, "sha256").hex()
         if self.file_snapshots:
             access["file_snapshots"] = bool(principal and FILE_READ_SCOPE in principal.scopes)
         return access

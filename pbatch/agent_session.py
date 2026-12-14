@@ -223,6 +223,7 @@ class AgentSession:
                 "provider_session_id": self._session.provider_session_id,
                 "workspace_id": self._session.workspace_id,
                 "active_turn_id": active.handle.turn_id if active else "",
+                "active_run_id": active.handle.run_id if active else "",
             }
 
     @property
@@ -446,10 +447,10 @@ class AgentSession:
                 self._control_session_id(require_idle=True), instructions)
             value = self._invoke_capability(
                 "start_compaction", "session_compact", request)
-        if not isinstance(value, CompactionHandle):
-            raise TypeError("runtime compaction must return CompactionHandle")
-        with self._condition:
-            self._compaction = value
+            if not isinstance(value, CompactionHandle):
+                raise TypeError("runtime compaction must return CompactionHandle")
+            with self._condition:
+                self._compaction = value
         return value
 
     def compact(
@@ -643,6 +644,22 @@ class AgentSession:
     def _ensure_open(self) -> None:
         if self._closed:
             raise RuntimeError("agent session is closed")
+
+    def close_idle(self, *, expected_session_id: str, expected_workspace_id: str) -> None:
+        """Close this exact idle owner once; prior closure is never cleanup evidence."""
+        with self._operation_lock:
+            with self._condition:
+                self._ensure_open()
+                self._raise_stream_failure()
+                if (not isinstance(expected_session_id, str) or not isinstance(expected_workspace_id, str)
+                        or expected_session_id != self._session.session_id
+                        or expected_workspace_id != self._session.workspace_id):
+                    raise ValueError("idle close session ownership mismatch")
+                if self._active is not None or (self._compaction is not None and not self._compaction.done):
+                    raise RuntimeError("idle close requires an idle session without compaction")
+            self.close()
+            if self._event_thread.is_alive():
+                raise RuntimeError("idle close did not drain the event stream; cleanup outcome unknown")
 
     def close(self) -> None:
         """Idempotently stop the runtime and wake all blocked consumers."""

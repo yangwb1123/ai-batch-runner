@@ -26,13 +26,13 @@ ASSET_PATHS = frozenset(pwa_shell.ASSETS)
 GLOBAL_CSP = (
     "default-src 'none'; script-src 'self' 'unsafe-inline'; "
     "style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; "
-    "manifest-src 'self'; worker-src 'self'"
+    "manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'"
 )
 
 #: Workspace page CSP stays at its pre-PWA surface.
 WORKSPACE_CSP = (
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-    "connect-src 'self'"
+    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
 )
 
 _PAGE = "page"

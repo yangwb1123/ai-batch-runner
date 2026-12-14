@@ -309,6 +309,28 @@ class GatewayStore:
             self._db.execute("UPDATE outbox SET sent_cursor=? WHERE event_id=?",
                              (cursor, event_id))
 
+    def mark_events_sent(self, records: list[dict[str, Any]], *, generation: int) -> None:
+        if type(generation) is not int or generation <= 0 or not isinstance(records, list) or not 1 <= len(records) <= 32:
+            raise ValueError("invalid local batch acknowledgement scope")
+        identities, cursors = set(), set()
+        with self._lock, self._db:
+            if self.generation() != generation:
+                raise ValueError("local batch acknowledgement generation changed")
+            for record in records:
+                identity, cursor = record.get('event_id'), record.get('cursor')
+                if (not isinstance(identity, str) or not identity or identity in identities or
+                        type(cursor) is not int or not 1 <= cursor <= 9223372036854775807 or cursor in cursors):
+                    raise ValueError("invalid local batch acknowledgement")
+                row = self._db.execute('SELECT generation,obsolete,sent_cursor FROM outbox WHERE event_id=?',
+                                       (identity,)).fetchone()
+                if not row or row['generation'] != generation or row['obsolete'] or row['sent_cursor'] not in ('', str(cursor)):
+                    raise ValueError("local batch acknowledgement no longer matches its event")
+                identities.add(identity)
+                cursors.add(cursor)
+            for record in records:
+                self._db.execute('UPDATE outbox SET sent_cursor=? WHERE event_id=?',
+                                 (str(record['cursor']), record['event_id']))
+
     def obsolete_event(self, event_id: str) -> None:
         with self._lock, self._db:
             self._db.execute("UPDATE outbox SET obsolete=1 WHERE event_id=?",

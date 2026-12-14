@@ -55,6 +55,10 @@ export function appendDraft(snapshot: Tasks, target: DraftTarget, latestExisting
   if (!draftAvailable(snapshot) || !draftMatches(snapshot, target)) {
     throw Error('任务或草稿上下文已变化，或有未决提交；请重新核对后选择文件。')
   }
-  const existing = validateDraftText(latestExisting, true), addition = validateDraftText(imported)
+  return mergeDraftText(latestExisting, imported)
+}
+
+export function mergeDraftText(original: string, appended: string): string {
+  const existing = validateDraftText(original, true), addition = validateDraftText(appended)
   return validateDraftText(existing ? `${existing}\n\n${addition}` : addition)
 }

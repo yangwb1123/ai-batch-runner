@@ -42,6 +42,7 @@ MANUAL = {
     "pi": ("execution", "medium", "Pi CLI 参数/终端输入",
            "官方 Pi TUI、文本、JSONL、RPC 或包管理结果"),
     "tui": ("execution", "medium", "交互任务/项目上下文", "agent 回复/工作区变更/会话"),
+    "web": ("ops", "medium", "固定工作区/私有令牌/显式控制配置", "已有任务查看及受当前服务持有的会话管理"),
     "fleet": ("execution", "medium", "Hub 配置/连接/实例/会话/prompt", "离线预检、只读观察与跨实例会话控制"),
     "pool": ("execution", "medium", "账号池配置/模型请求", "配额路由/本地网关/脱敏状态"),
     "graph": ("reasoning", "low", "graph.json|源代码目录", "结构违规/依赖环/统计"),

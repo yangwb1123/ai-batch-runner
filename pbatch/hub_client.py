@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, Optional
+from .hub_oauth_config import strict_json
 
 API_PATH = "/api/v1/agent"
 DEFAULT_TIMEOUT = 5.0
@@ -363,12 +364,12 @@ class HubClient:
 
     def send_event(self, event: dict[str, Any], *, instance_id: str,
                    generation: int) -> dict[str, Any]:
-        payload = dict(event)
-        payload.update(instance_id=instance_id, generation=generation)
-        if len(_encode_json(payload)) > MAX_EVENT_BYTES:
-            raise ValueError("hub event exceeds the 32 KiB Hub limit")
-        return _as_object(self._request("POST", "/gateway/events", payload,
-                                        accepted=(200, 201)), "event")
+        from .hub_event_batch_client import send_event
+        return send_event(self, event, instance_id=instance_id, generation=generation)
+
+    def send_events(self, events: list[dict[str, Any]], *, instance_id: str, generation: int) -> dict[str, Any]:
+        from .hub_event_batch_client import send_events
+        return send_events(self, events, instance_id=instance_id, generation=generation)
 
     def _request(self, method: str, path: str, payload: Any = None, *,
                   headers: Optional[dict[str, str]] = None,
@@ -433,8 +434,8 @@ def _decode_envelope(raw: bytes) -> Any:
 
 def _decode_response(raw: bytes) -> tuple[Any, str]:
     try:
-        value = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        value = strict_json(raw)
+    except (ValueError, UnicodeError, RecursionError) as exc:
         raise HubError("hub returned invalid JSON", code="invalid_response") from exc
     if not isinstance(value, dict) or "data" not in value:
         raise HubError("hub response is missing the data envelope",
@@ -448,12 +449,12 @@ def _decode_response(raw: bytes) -> tuple[Any, str]:
 
 def _raise_http_error(status: int, raw: bytes) -> None:
     try:
-        body = json.loads(raw.decode("utf-8"))
+        body = strict_json(raw)
         error = body.get("error", {}) if isinstance(body, dict) else {}
         code = str(error.get("code", "http_error"))
         message = str(error.get("message", f"hub returned HTTP {status}"))
-    except (UnicodeDecodeError, json.JSONDecodeError, AttributeError):
-        code, message = "http_error", f"hub returned HTTP {status}"
+    except (ValueError, UnicodeError, RecursionError, AttributeError) as exc:
+        raise HubError("hub returned invalid error JSON", code="invalid_response", status=status) from exc
     raise HubError(message[:2048], code=code[:128], status=status)
 
 

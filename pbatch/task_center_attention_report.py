@@ -24,7 +24,7 @@ function renderAttention(view){
     cell(tr,item.target.kind+' / '+item.target.record_id);
     cell(tr,item.reason_code+'；'+item.summary+'；非干预授权');
     const button=document.createElement('button');button.textContent='观察引用（只读）';
-    button.addEventListener('click',()=>{if(!busy)showAttention(item);});
+    button.addEventListener('click',()=>{if(!busy){showAttention(item);revealRecordDetails('record');}});
     cell(tr,'').appendChild(button);document.getElementById('attention').appendChild(tr);
   });
   if(selectedAttention){const item=value.items.find(row=>row.attention_id===selectedAttention);

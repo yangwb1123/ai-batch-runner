@@ -353,44 +353,14 @@ class HubStore:
 
     def append_event(self, tenant: str, instance: str,
                      generation: int, body: dict) -> dict:
-        tenant = _identifier(tenant, "tenant")
-        instance = _identifier(instance, "instance")
-        if not isinstance(body, dict):
-            raise ValueError("event body must be an object")
-        event_id = _identifier(body.get("event_id"), "event_id", 256)
-        session_id = _identifier(body.get("session_id"), "session_id")
-        turn_id = _text(body.get("turn_id", ""), "turn_id", 256)
-        kind = _identifier(body.get("kind"), "kind", 128)
-        if kind in _TURN_EVENT_STATES and not turn_id:
-            raise ValueError("turn state events require turn_id")
-        payload = _safe_object(body.get("payload", {}), MAX_EVENT_BYTES, "event payload")
-        canonical = _json({"session_id": session_id, "turn_id": turn_id,
-                           "kind": kind, "payload": payload})
-        if len(canonical.encode("utf-8")) > MAX_EVENT_BYTES:
-            raise ValueError("event exceeds size limit")
-        now = float(self.clock())
-        with self._write() as conn:
-            _require_live_generation(
-                conn, tenant, instance, generation, now, self.offline_after)
-            session = _get_session(conn, tenant, session_id)
-            _check_session_owner(session, instance, generation, allow_frozen=True)
-            prior = conn.execute(
-                "SELECT * FROM hub_events WHERE tenant=? AND event_id=?",
-                (tenant, event_id)).fetchone()
-            if not prior and session["frozen"]:
-                raise HubStoreError("session_read_only", "session no longer accepts new events")
-            turn = _get_turn_for_session(conn, tenant, turn_id, session_id) if turn_id else None
-            if prior:
-                if prior["canonical_json"] != canonical:
-                    raise HubStoreError("event_conflict", "event id has different content")
-                return dict(_event_record(prior, duplicate=True), turn_state=turn["status"] if turn else "")
-            event = _append_event_tx(
-                conn, tenant, instance, generation, event_id, session_id,
-                turn_id, kind, payload, canonical, now)
-            if turn_id and kind in _TURN_EVENT_STATES:
-                _apply_turn_event(conn, tenant, turn_id, kind, now)
-            turn = _get_turn_for_session(conn, tenant, turn_id, session_id) if turn_id else None
-            return dict(event, turn_state=turn["status"] if turn else "")
+        from .hub_event_store import append_one
+        return append_one(self, tenant, instance, generation, body)
+
+    def append_events(self, tenant: str, instance: str,
+                      generation: int, bodies: list[dict]) -> list[dict]:
+        """Commit one bounded ordered batch or reject it without a partial prefix."""
+        from .hub_event_store import append_many
+        return append_many(self, tenant, instance, generation, bodies)
 
     def cancel_turn(self, tenant: str, turn_id: str, actor: str) -> dict:
         tenant = _identifier(tenant, "tenant")

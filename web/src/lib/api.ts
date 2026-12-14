@@ -90,3 +90,89 @@ export async function readList<K extends keyof Lists>(kind: K, signal: AbortSign
   if (new Set(ids).size !== ids.length) throw new ReadProblem('invalid')
   return rows as Lists[K][]
 }
+
+export const LOCAL_TASK_LIMIT = 200
+export const LOCAL_ACCESS_PATTERN = '[A-Za-z0-9_-]{43}'
+const accessPattern = new RegExp(`^${LOCAL_ACCESS_PATTERN}$`)
+const kinds = ['agent', 'pipeline', 'direction'] as const
+const groups = ['current', 'history', 'unknown'] as const
+
+export type LocalTask = {
+  task_id: string
+  title: string
+  kind: typeof kinds[number]
+  status: string
+  group: typeof groups[number]
+  updated_at: number | null
+  stage: string
+  agent: string
+}
+
+export type LocalTasks = {
+  project: string
+  observed_count: number
+  partial: boolean
+  tasks: LocalTask[]
+}
+
+export class LocalTasksDisabled extends Error {}
+
+function localTaskObject(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ReadProblem('invalid')
+  return value as Record<string, unknown>
+}
+
+function localTaskText(value: unknown): string {
+  if (typeof value !== 'string') throw new ReadProblem('invalid')
+  return displayText(value, '')
+}
+
+function localTaskChoice<T extends string>(value: unknown, values: readonly T[]): T {
+  const match = values.find((item) => item === value)
+  if (!match) throw new ReadProblem('invalid')
+  return match
+}
+
+function localTaskRecord(value: unknown): LocalTask {
+  const { task_id, title, kind, status, group, updated_at, stage, agent } = localTaskObject(value)
+  if (typeof task_id !== 'string' || task_id.length !== 35 || !/^tc-[0-9a-f]{32}$/.test(task_id)) throw new ReadProblem('invalid')
+  if (updated_at !== null && (typeof updated_at !== 'number' || !Number.isFinite(updated_at) ||
+    Math.abs(updated_at) > 8.64e12)) throw new ReadProblem('invalid')
+  return {
+    task_id, title: localTaskText(title), kind: localTaskChoice(kind, kinds), status: localTaskText(status),
+    group: localTaskChoice(group, groups), updated_at, stage: localTaskText(stage), agent: localTaskText(agent),
+  }
+}
+
+function localTaskWindow(value: unknown): LocalTasks {
+  const data = localTaskObject(localTaskObject(value).data)
+  const { schema, project, observed_count, partial, tasks } = data
+  if (schema !== 'abr.hub-local-tasks.v1' || !Array.isArray(tasks) || tasks.length > LOCAL_TASK_LIMIT ||
+    typeof observed_count !== 'number' || !Number.isSafeInteger(observed_count) || observed_count < tasks.length ||
+    typeof partial !== 'boolean') throw new ReadProblem('invalid')
+  const rows = tasks.map(localTaskRecord)
+  if (new Set(rows.map((row) => row.task_id)).size !== rows.length) throw new ReadProblem('invalid')
+  return { project: localTaskText(project), observed_count, partial, tasks: rows }
+}
+
+export function validLocalAccess(access: string): boolean {
+  return access.length === 43 && accessPattern.test(access)
+}
+
+export async function readLocalTasks(access: string, signal: AbortSignal, fetcher: Fetcher = fetch): Promise<LocalTasks> {
+  if (!validLocalAccess(access)) throw new ReadProblem('forbidden')
+  signal.throwIfAborted()
+  const response = await fetcher('/web/api/local-tasks', {
+    method: 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
+    headers: { 'X-ABR-Local-Access': access },
+  })
+  signal.throwIfAborted()
+  if (response.status === 404) throw new LocalTasksDisabled()
+  if (!response.ok) {
+    const problems = { 401: 'login', 403: 'forbidden', 429: 'limited' } as const
+    throw new ReadProblem(problems[response.status as keyof typeof problems] ?? 'unavailable')
+  }
+  const result = localTaskWindow(await boundedJson(response, signal))
+  signal.throwIfAborted()
+  return result
+}

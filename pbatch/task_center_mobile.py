@@ -10,6 +10,7 @@ MOBILE_STYLE = """
 #mobile-tasks-view{display:none}
 @media(max-width:600px){
 #mobile-tasks-view{display:block}
+#mobile-tasks-heading{margin:.5rem 0}
 .desktop-tasks{display:none}
 .m-card{border:1px solid #ccc;border-radius:.5rem;padding:.6rem;margin:.6rem 0;
   overflow-wrap:anywhere;max-width:100%}
@@ -22,11 +23,13 @@ MOBILE_STYLE = """
 }
 """
 
+MOBILE_NOTE = '<p class="note" id="mobile-note">任务优先：项目、状态、执行/合并、阶段、耗时与记录配置；未知保持未追踪。</p>'
+
 MOBILE_MARKUP = """
 <section id="mobile-tasks-view" aria-labelledby="mobile-tasks-heading">
 <h2 id="mobile-tasks-heading">任务（手机视图）</h2>
-<p class="note" id="mobile-note">任务优先：项目、状态、执行/合并、阶段、耗时与记录配置；未知保持未追踪。</p>
-<p id="mobile-warnings" role="status"></p>
+<details id="mobile-warning-details" hidden><summary id="mobile-warning-summary">本页需关注事实</summary>
+<p id="mobile-warnings" role="status"></p></details>
 <div id="mobile-tasks"></div>
 </section>
 """
@@ -36,6 +39,8 @@ MOBILE_SCRIPT = """
 'use strict';
 var container=document.getElementById('mobile-tasks');
 var warnings=document.getElementById('mobile-warnings');
+var warningDetails=document.getElementById('mobile-warning-details');
+var warningSummary=document.getElementById('mobile-warning-summary');
 var count=document.getElementById('task-count');
 if(!container||!warnings)return;
 function text(value){return value===null||value===undefined||value===''?'未追踪':String(value);}
@@ -133,6 +138,9 @@ function render(payload){
   var items=Array.isArray(payload.tasks)?payload.tasks:[];
   items.forEach(function(item){container.appendChild(card(item));});
   warnings.textContent=warningText(items);
+  var flagged=items.filter(function(item){return flagState(item.task||{}).bad;}).length;
+  if(warningDetails)warningDetails.hidden=flagged===0;
+  if(warningSummary)warningSummary.textContent='本页 '+flagged+' 项需关注（展开名单；只读观测）';
   if(count)count.textContent='本页 '+items.length+' 项任务（有界窗口）';
 }
 container.replaceChildren();
@@ -140,6 +148,8 @@ warnings.textContent='';
 window.pbatchMobileView=function(kind,payload){
   if(kind==='clear'){
     container.replaceChildren();warnings.textContent='';
+    if(warningDetails)warningDetails.hidden=true;
+    if(warningSummary)warningSummary.textContent='本页需关注事实';
     if(count)count.textContent='等待新的任务快照';
     return;
   }

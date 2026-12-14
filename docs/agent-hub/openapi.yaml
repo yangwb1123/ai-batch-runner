@@ -353,6 +353,63 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /api/v1/agent/dispatch-history:
+    get:
+      tags: [User API]
+      operationId: listDispatchHistory
+      summary: Read accepted turns across authorized sessions
+      description: >-
+        Requires current agent.instances:read and agent.sessions:read grants. The page contains turn metadata from authorized instances,
+        ordered by creation time and turn ID descending. It does not include submitted text, reply events,
+        requester identity, idempotency keys or handoff lineage. A cursor is bound to authority and filters.
+        This route accepts no body or mutation headers.
+      parameters:
+        - in: query
+          name: limit
+          schema: {type: integer, minimum: 1, maximum: 20, default: 20}
+        - in: query
+          name: before
+          description: Opaque cursor supplied by the preceding page.
+          schema: {type: string, maxLength: 2048}
+        - in: query
+          name: instance_id
+          schema: {type: string, minLength: 1, maxLength: 256}
+        - in: query
+          name: state
+          description: Active includes queued, running and cancel_requested. Attention includes failed, interrupted, lost and cancelled.
+          schema: {type: string, enum: [all, active, attention, completed], default: all}
+      responses:
+        '200':
+          description: At most 20 turn records. An empty next_cursor means the current page exhausted the query.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, next_cursor]
+                additionalProperties: false
+                properties:
+                  next_cursor: {type: string, maxLength: 2048}
+                  data:
+                    type: array
+                    maxItems: 20
+                    items:
+                      type: object
+                      required: [session_id, instance_id, turn_id, project_id, name, state, created_at, updated_at]
+                      additionalProperties: false
+                      properties:
+                        instance_id: {type: string}
+                        session_id: {type: string}
+                        turn_id: {type: string}
+                        project_id: {type: string}
+                        name: {type: string}
+                        state:
+                          type: string
+                          enum: [queued, running, cancel_requested, completed, failed, interrupted, lost, cancelled]
+                        created_at: {type: number, description: Unix seconds.}
+                        updated_at: {type: number, description: Unix seconds.}
+        default:
+          $ref: '#/components/responses/Error'
+
   /api/v1/agent/session-operations:
     get:
       tags: [User API]

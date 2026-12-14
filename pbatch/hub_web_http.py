@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from .hub_errors import HubAccessError
 from .hub_web import PENDING_TTL, SESSION_TTL
 from . import hub_web_control
+from . import hub_web_local_tasks
 
 COOKIE = "__Host-abr_session"
 _READS = {"/web/api/instances": "/api/v1/agent/instances",
@@ -128,6 +129,8 @@ def handle(handler, method):
         if method != "GET":
             raise HubAccessError("method_not_allowed", "browser data is read-only", 405)
         _read(handler, web, path, query, key)
+    elif path == hub_web_local_tasks.ROUTE:
+        hub_web_local_tasks.handle(handler, web, method, query, key)
     elif control_methods:
         hub_web_control.handle(handler, web, method, path, query, key)
     else:

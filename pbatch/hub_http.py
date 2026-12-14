@@ -84,8 +84,10 @@ def _strict_query_path(path, method="GET"):
     from .hub_compute_placement import is_path as placement_path
     from .hub_task_sessions import is_path as task_path
     from .hub_file_snapshot_api import is_path as file_path
+    from .hub_dispatch_history import is_path as dispatch_history_path
     from .hub_turn_history import is_path as history_path
-    return placement_path(path) or task_path(path) or file_path(path) or (method == "GET" and history_path(path))
+    return (placement_path(path) or task_path(path) or file_path(path) or dispatch_history_path(path)
+            or (method == "GET" and history_path(path)))
 
 
 class HubHandler(BaseHTTPRequestHandler):
@@ -175,6 +177,8 @@ class HubHandler(BaseHTTPRequestHandler):
             if len(self.headers.get_all("Authorization", [])) != 1:
                 raise HubAccessError("unauthorized", "one Bearer token is required", 401)
             principal = self.server.auth.authenticate(self.headers.get("Authorization", ""))
+            from .hub_dispatch_history import validate_transport as validate_dispatch_history
+            validate_dispatch_history(self, parsed.path, method)
             from .hub_file_snapshot_http import validate_headers
             validate_headers(self.path, self.headers, method)
             if method == "GET":
@@ -236,7 +240,7 @@ class HubHandler(BaseHTTPRequestHandler):
         parts = [unquote(part) for part in path[len(PREFIX) + 1:].split("/")]
         if path.startswith(PREFIX + "/") and (
                 is_route(parts) or placement_route(parts) or observer_route(parts, include_views=True) or file_route(parts)
-                or parts in (["session-operations"], ["task-sessions"], ["gateway", "session-close-requests"])):
+                or parts in (["session-operations"], ["task-sessions"], ["dispatch-history"], ["gateway", "session-close-requests"])):
             self._request(self.command)
         else:
             self.send_error(501, "Unsupported method")

@@ -62,8 +62,20 @@ export function eventPage(value: unknown, session: string, after: number, turn =
   if (row.next_cursor !== position || new Set(data.map((event) => event.event_id)).size !== data.length) throw new ReadProblem('invalid')
   return { data, next_cursor: position }
 }
+function continuation(previous: Events | null, next: Events): void {
+  let position = previous?.next_cursor ?? 0
+  const retained = previous?.data ?? [], ids = new Set(retained.map((event) => event.event_id))
+  if (!Number.isSafeInteger(position) || position < 0 || ids.size !== retained.length) throw new ReadProblem('invalid')
+  for (const event of next.data) {
+    if (!Number.isSafeInteger(event.cursor) || event.cursor <= position || ids.has(event.event_id)) throw new ReadProblem('invalid')
+    ids.add(event.event_id); position = event.cursor
+  }
+  if (next.next_cursor !== position) throw new ReadProblem('invalid')
+}
 export function appendEvents(previous: Events | null, next: Events, maxBytes = MAX_EVENT_BYTES): { events: Events; trimmed: boolean } {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_EVENT_BYTES) throw new ReadProblem('invalid')
+  // Check the entire continuation before eviction can hide a reused identity.
+  continuation(previous, next)
   const data = [...(previous?.data ?? []), ...next.data]
   let bytes = data.reduce((total, event) => total + new TextEncoder().encode(JSON.stringify(event)).length, 0), removed = 0
   while (data.length - removed > MAX_EVENTS || bytes > maxBytes) {

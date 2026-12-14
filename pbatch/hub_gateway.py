@@ -26,6 +26,7 @@ from .hub_gateway_creation import SessionCreation
 from .hub_gateway_closing import SessionClosing
 from .hub_gateway_turns import launch_turn, run_turn
 from .hub_gateway_delivery import DeliveryResult, flush_outbox, post_running_ack
+from .hub_gateway_batch import negotiated_version
 from .hub_gateway_files import GatewayFiles
 from .memory_records import redact_content
 from .tui_protocol import RuntimeEvent
@@ -83,6 +84,8 @@ class HubGateway:
         self._last_heartbeat = 0.0
         self._last_poll = 0.0
         self._continue_delivery = False
+        self._event_batch_version = 0
+        self._batch_isolation_remaining = 0
         self._started = False
         self._closed = False
         self._fatal: Optional[BaseException] = None
@@ -147,7 +150,9 @@ class HubGateway:
         generation = nested_int(record, "generation")
         if generation <= 0:
             raise RuntimeError("hub registration response omitted generation")
+        version = negotiated_version(record, self.client)
         self._generation = generation
+        self._event_batch_version, self._batch_isolation_remaining = version, 0
         self._store.activate_generation(generation, boot_id=self._boot_id,
                                        previous_boot_id=self._previous_boot_id)
         self._files.queue.activate_generation(generation)
@@ -423,10 +428,11 @@ class HubGateway:
         else:
             log.warning("Hub Gateway request unavailable (%s)", error.code)
 
-    def _fence_and_stop(self, error: HubError) -> None:
+    def _fence_and_stop(self, error: HubError, *, expected_generation: Optional[int] = None) -> bool:
         with self._session_lock:
-            if self._fatal is not None or self._stop.is_set():
-                return
+            if (self._fatal is not None or self._stop.is_set() or
+                    expected_generation is not None and self.generation != expected_generation):
+                return False
             self._fatal = error
             self._stop.set()
             sessions = tuple(item.session for item in self._sessions.values()
@@ -436,6 +442,7 @@ class HubGateway:
                 session.abort()
             except Exception:
                 continue
+        return True
 
     def _managed(self, local_id: str) -> Optional[_ManagedSession]:
         with self._session_lock:

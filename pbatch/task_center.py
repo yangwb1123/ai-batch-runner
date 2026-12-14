@@ -34,9 +34,18 @@ SCHEMA_VERSION = 1
 MAX_TASKS = 200
 
 
-def snapshot(limit: int = 100, source_id: str = "", now: float | None = None) -> dict:
+def snapshot(limit: int = 100, source_id: str = "", now: float | None = None, *,
+             preferred_source: dict | None = None) -> dict:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_TASKS:
         raise ValueError("task limit must be between 1 and 200")
+    payload, candidates, now, available = _collect(source_id, now, preferred_source)
+    if not available:
+        payload["attention"] = attention_view(payload, [])
+        return payload
+    return _project(payload, candidates, candidates[:limit], now)
+
+
+def _collect(source_id, now, preferred_source):
     now = time.time() if now is None else now
     payload = {"schema_version": SCHEMA_VERSION,
                "generated_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
@@ -46,32 +55,55 @@ def snapshot(limit: int = 100, source_id: str = "", now: float | None = None) ->
                "execution_mapping": execution_mapping([], partial=True),
                "activity": activity_snapshot() if not source_id else {"processes": [], "diagnostics": []}}
     try:
-        sources, notes = discover_sources()
+        sources, notes = _selected_sources(source_id, preferred_source)
         payload["diagnostics"].extend(notes)
     except (OSError, ValueError) as exc:
         payload["diagnostics"].append(display(str(exc)))
-        payload["attention"] = attention_view(payload, [])
-        return payload
+        return payload, [], now, False
     candidates = []
     for source in sources:
-        if source_id and source_id not in {source["source_id"], source["name"]}:
-            continue
-        candidates.extend(_source_candidates(source, payload))
+        candidates.extend(source_candidates(source, payload))
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
     payload["observed_task_count"] = len(candidates)
-    payload["omitted_tasks"] = max(0, len(candidates) - limit)
+    if source_id and not payload["sources"]:
+        payload["diagnostics"].append("task source not found")
+    return payload, candidates, now, True
+
+
+def _project(payload, candidates, selected, now):
+    payload["omitted_tasks"] = len(candidates) - len(selected)
     priors = build_priors(candidates)
     payload["tasks"] = [_task(source, rows, partial, now, priors)
-                        for _, _, source, rows, partial in candidates[:limit]]
+                        for _, _, source, rows, partial in selected]
     payload["execution_mapping"] = execution_mapping(
         [row for _, _, _, rows, _ in candidates for row in rows],
         partial=any(partial for _, _, _, _, partial in candidates))
     _enrich(payload, candidates, now)
     payload["status_counts"] = dict(Counter(task["status"] for task in payload["tasks"]))
-    if source_id and not payload["sources"]:
-        payload["diagnostics"].append("task source not found")
     payload["attention"] = attention_view(payload, candidates)
     return payload
+
+
+def browse(query, now=None, *, preferred_source=None):
+    from .task_center_query import TaskQuery, TaskQueryError, attach_lineage, bounded, select
+    if not isinstance(query, TaskQuery):
+        raise TaskQueryError("task browsing requires a validated query")
+    payload, candidates, now, available = _collect(query.source, now, preferred_source)
+    selected, payload["browse"] = select(candidates, payload["sources"], payload["diagnostics"], query)
+    if not available:
+        raise TaskQueryError("task source window is unavailable", 503, "window_unavailable")
+    if query.source and not payload["sources"]:
+        raise TaskQueryError("task source is not in the admitted window", 404, "source_not_found")
+    _project(payload, candidates, selected, now)
+    attach_lineage(payload["tasks"], candidates)
+    return bounded(payload)
+
+
+def _selected_sources(source_id: str, preferred: dict | None) -> tuple[list[dict], list[str]]:
+    """Apply the fixed observation context and filter before reading any ledger."""
+    sources, notes = (discover_sources(preferred_source=preferred)
+                      if preferred is not None else discover_sources())
+    return [item for item in sources if not source_id or source_id in {item['source_id'], item['name']}], notes
 
 
 def _enrich(payload: dict, candidates: list, now: float) -> None:
@@ -103,7 +135,8 @@ def _enrich(payload: dict, candidates: list, now: float) -> None:
     payload["diagnostics"].extend(notes)
 
 
-def _source_candidates(source: dict, payload: dict) -> list[tuple]:
+def source_candidates(source: dict, payload: dict) -> list[tuple]:
+    """Collect the records for one already admitted source."""
     raw, coverage = read_source(source)
     payload["sources"].append({**source, "coverage": coverage})
     grouped = {}
@@ -121,10 +154,16 @@ def _source_candidates(source: dict, payload: dict) -> list[tuple]:
     return candidates
 
 
-def detail(task_id: str, source_id: str = "") -> dict | None:
+def detail(task_id: str, source_id: str = "", *, preferred_source: dict | None = None) -> dict | None:
     """Bounded lookup in the same recent window, never a client-supplied path."""
-    view = snapshot(MAX_TASKS, source_id)
-    return next((task for task in view["tasks"] if task["task_id"] == task_id), None)
+    payload, candidates, now, available = _collect(source_id, None, preferred_source)
+    selected = [row for row in candidates if "tc-" + row[1] == task_id]
+    if not available or not selected:
+        return None
+    from .task_center_query import attach_lineage
+    tasks = _project(payload, candidates, selected, now)["tasks"]
+    attach_lineage(tasks, candidates)
+    return tasks[0]
 
 
 def _task(source: dict, rows: list[dict], partial: bool, now: float, priors: dict) -> dict:

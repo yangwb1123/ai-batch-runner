@@ -1,12 +1,21 @@
 import { boundedJson, ReadProblem, type Fetcher } from './api'
 import { taskId, type Access, type ActionKind } from './task-models'
+import type { DispatchCancelTarget } from './task-history'
+import { timestamp } from './task-values'
 
-export type Action = Readonly<{ kind: ActionKind; target: string; path: string; body: string; key: string; context: string }>
+export type Action = Readonly<{ kind: ActionKind; target: string; path: string; body: string; key: string; context: string;
+  dispatchCancel?: DispatchCancelTarget }>
 export class TaskHTTPError extends Error {
   constructor(public readonly status: number) { super('task request rejected') }
 }
 
-export function prepareAction(kind: ActionKind, target: string, text: string, access: Access): Action {
+function dispatchCancelBinding(kind: ActionKind, target: string, binding: DispatchCancelTarget): DispatchCancelTarget {
+  if (kind !== 'cancel' || binding.turn_id !== target) throw new ReadProblem('invalid')
+  return Object.freeze({ turn_id: target, session_id: taskId(binding.session_id), instance_id: taskId(binding.instance_id),
+    created_at: timestamp(binding.created_at) })
+}
+
+export function prepareAction(kind: ActionKind, target: string, text: string, access: Access, binding?: DispatchCancelTarget): Action {
   const scope = kind === 'cancel' ? 'agent.turns:cancel' : 'agent.sessions:write'
   if (!access.task_access || !access.scopes.includes(scope)) throw new ReadProblem('forbidden')
   const id = encodeURIComponent(taskId(target))
@@ -19,7 +28,8 @@ export function prepareAction(kind: ActionKind, target: string, text: string, ac
   }
   const encoded = JSON.stringify(body)
   if (new TextEncoder().encode(encoded).length > 65536) throw new ReadProblem('invalid')
-  return Object.freeze({ kind, target, path: `/web/api${paths[kind]}`, body: encoded, key: crypto.randomUUID(), context: access.context })
+  return Object.freeze({ kind, target, path: `/web/api${paths[kind]}`, body: encoded, key: crypto.randomUUID(), context: access.context,
+    ...(binding ? { dispatchCancel: dispatchCancelBinding(kind, target, binding) } : {}) })
 }
 
 export async function taskRequest(path: string, signal: AbortSignal, fetcher: Fetcher, action?: Action): Promise<unknown> {

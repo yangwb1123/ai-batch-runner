@@ -324,6 +324,8 @@ def _add_serve_args(parser) -> None:
     parser.add_argument("--control", action="store_true")
     parser.add_argument("--global", dest="global_tasks", action="store_true",
                         help="全局任务中心（只读，要求 token）")
+    parser.add_argument("--include-current", action="store_true",
+                        help="全局窗口优先保留当前项目；不写来源登记")
     parser.add_argument("--agent", default=config.AGENT_BIN)
     parser.add_argument("--model", default=config.AGENT_DEFAULT_MODEL)
     parser.add_argument("--provider", default="")
@@ -344,6 +346,7 @@ def _serve_argv(args) -> list[str]:
               f"--max-sessions={args.max_sessions}",
               f"--tls-cert={args.tls_cert}", f"--tls-key={args.tls_key}"]
     return (values + (["--control"] if args.control else [])
+            + (["--include-current"] if args.include_current else [])
             + (["--global"] if args.global_tasks else []))
 
 

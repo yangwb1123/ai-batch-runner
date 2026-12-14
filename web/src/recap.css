@@ -19,3 +19,28 @@
   .recap-round { padding: 16px 12px; }
   .recap-rounds.task-conversation { max-block-size: 600px; }
 }
+.task-batch { padding: 24px; min-inline-size: 0; overflow-wrap: anywhere; }
+.task-batch h2 { margin: 0 0 6px; font-size: 20px; }
+.batch-actions, .batch-snapshot, .batch-output-heading { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.batch-snapshot, .batch-output-heading { justify-content: space-between; }
+.batch-output-heading > div { min-inline-size: 0; }
+.batch-outputs { display: grid; gap: 16px; margin-block-start: 16px; }
+.batch-output { padding: 16px; border: 1px solid var(--iris-border); border-radius: 12px; background: var(--iris-surface); }
+.batch-output h3 { margin: 0; font-size: 16px; }
+.batch-output .record-meta { margin-block: 4px 12px; }
+.batch-output .recap-round { margin-block: 8px 0; }
+.batch-instruction { margin-block: 8px 16px; color: var(--iris-muted); font-size: 13px; }
+.batch-instruction summary { cursor: pointer; }
+.batch-instruction article { margin-block-start: 8px; }
+.batch-empty { margin-block: 32px; }
+.batch-review { margin-block: 12px; }
+.task-handoff { padding: 16px; margin-block: 12px; border: 1px solid var(--iris-border); border-radius: 12px; }
+.task-handoff select { max-inline-size: 100%; }
+.task-handoff .confirm-operation { display: flex; align-items: start; margin-block: 12px; }
+@media (max-width: 600px) {
+  .task-batch, .batch-output { padding: 16px; }
+}
+
+.task-handoff h3 { margin: 0 0 12px; font-size: 16px; }
+.task-handoff .task-field + .task-field { margin-block-start: 12px; }
+.next-handoff-trigger { padding: 0 18px 12px; }

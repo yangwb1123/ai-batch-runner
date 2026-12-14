@@ -54,8 +54,8 @@ web-check: ## Rebuild with pinned Bun/Iris; reject stale shipping bytes without 
 	cd web && bun run check && bun test tests && bun run build:check
 	python tools/check-web-build.py
 
-web-browser: ## Real local Chrome + synthetic issuer; not live SSO acceptance.
-	python -m pytest tests/browser_hub_web.py tests/browser_hub_web_ui.py tests/browser_hub_web_control.py tests/browser_hub_web_results.py tests/browser_hub_web_catalog.py tests/browser_hub_web_files.py tests/browser_hub_web_diff.py tests/browser_hub_web_history.py tests/browser_hub_web_review.py tests/browser_hub_web_drafts.py tests/browser_hub_web_follow.py tests/browser_hub_web_recap.py tests/browser_hub_web_drain.py tests/browser_hub_web_report.py tests/browser_hub_web_find.py tests/browser_hub_web_prompt_reuse.py
+web-browser: ## Real local Chrome + synthetic issuer/providers; not live production acceptance.
+	python -m pytest tests/browser_hub_web.py tests/browser_hub_web_ui.py tests/browser_hub_web_control.py tests/browser_hub_web_results.py tests/browser_hub_web_catalog.py tests/browser_hub_web_files.py tests/browser_hub_web_diff.py tests/browser_hub_web_history.py tests/browser_hub_web_review.py tests/browser_hub_web_drafts.py tests/browser_hub_web_follow.py tests/browser_hub_web_recap.py tests/browser_hub_web_drain.py tests/browser_hub_web_report.py tests/browser_hub_web_find.py tests/browser_hub_web_prompt_reuse.py tests/browser_hub_web_metadata.py tests/browser_local_web.py tests/browser_local_control.py tests/browser_task_browse.py tests/browser_local_draft_files.py tests/browser_task_layout.py tests/browser_task_record_export.py tests/browser_task_source_coverage.py tests/browser_task_record_history.py tests/browser_local_reply_draft.py tests/browser_local_session_overview.py tests/browser_web_main.py tests/browser_hub_instance_tasks.py tests/browser_task_outputs.py tests/browser_owned_tasks.py tests/browser_local_task_history.py tests/browser_history_reply_draft.py tests/browser_history_read_lifecycle.py tests/browser_history_catalog_lifecycle.py
 
 web-ci: ci web-check web-browser ## Complete repository and Web candidate gates; no deployment.
 

@@ -8,11 +8,11 @@ import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
-from types import SimpleNamespace
 
 import pytest
 
 from pbatch.mobile_control import MobileSessionManager
+from pbatch.agent_session import TurnResult
 from pbatch.ops_serve import OpsHandler
 from pbatch.tui_protocol import RuntimeEvent
 
@@ -23,6 +23,8 @@ class FakeSession:
         self.listener = None
         self.closed = False
         self.aborted = False
+        self.state = {"workspace_id": options.workspace_id, "session_id": options.session_id,
+                      "active_turn_id": "", "active_run_id": ""}
 
     def subscribe(self, listener):
         self.listener = listener
@@ -30,6 +32,7 @@ class FakeSession:
 
     def prompt(self, prompt, timeout=None):
         del timeout
+        self.state.update(active_turn_id="turn_1", active_run_id="run_1")
         self.listener(RuntimeEvent(
             "evt_started", 1, "now", self.options.workspace_id,
             self.options.session_id, "run_1", "turn_1", "agent_main",
@@ -38,11 +41,13 @@ class FakeSession:
             "evt_delta", 2, "now", self.options.workspace_id,
             self.options.session_id, "run_1", "turn_1", "agent_main",
             "message.delta", {"text": "done"}))
-        self.listener(RuntimeEvent(
+        terminal = RuntimeEvent(
             "evt_done", 3, "now", self.options.workspace_id,
             self.options.session_id, "run_1", "turn_1", "agent_main",
-            "turn.completed", {"reason": "ok"}))
-        return SimpleNamespace(succeeded=True, text="done", reason="ok")
+            "turn.completed", {"reason": "ok"})
+        self.state.update(active_turn_id="", active_run_id="")
+        self.listener(terminal)
+        return TurnResult(self.options.session_id, "run_1", "turn_1", "completed", "done", terminal)
 
     def abort(self):
         self.aborted = True

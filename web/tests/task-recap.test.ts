@@ -389,3 +389,104 @@ test('a session response cannot substitute another instance during recap', async
     expect(data.requests.some((request) => request.path.includes('/events?'))).toBeFalse()
   } finally { data.tasks.dispose() }
 })
+
+function batchFixture(override: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined = () => undefined,
+  timeoutMs = 12000) {
+  const { name, project_id, status, online } = detail
+  const sessions = 'abcdef'.split('').map((letter) => ({ name, project_id, status, online, session_id: 'session-' + letter,
+    instance_id: letter === 'a' ? 'alpha' : 'beta', category: 'completed', latest_turn: null, updated_at: turn.updated_at }))
+  const requests: { path: string; method?: string }[] = []
+  const tasks = createTasks({ timeoutMs, fetcher: fixture((path, init) => {
+    requests.push({ path, method: init?.method })
+    const custom = override(path, init)
+    if (custom) return custom
+    if (path === '/web/api/access') return json({ data: { ...access, scopes: access.scopes.slice(0, 2) } })
+    if (path.includes('/task-sessions?')) return json({ data: sessions, next_cursor: '' })
+    const session = sessions.find((item) => path.startsWith('/web/api/sessions/' + item.session_id + '/'))
+    if (!session) return
+    const { session_id, instance_id } = session, turn_id = session_id.replace('session', 'round')
+    if (path.endsWith('/turns?limit=1')) return json(session_id === 'session-b' ? { data: [], next_cursor: '' } : {
+      data: [{ ...turn, session_id, instance_id, turn_id, state: session_id === 'session-a' ? 'running' : 'completed' }],
+      next_cursor: 'older',
+    })
+    if (path.includes('/events?')) return json({ data: [{ ...output(turn_id), session_id }], next_cursor: 1 })
+  }) })
+  return { tasks, sessions, requests }
+}
+
+test('batch explicitly reads the latest turn of at most five selected sessions through read-only exact grants', async () => {
+  const { tasks, requests, sessions } = batchFixture()
+  try {
+    await tasks.refresh(); requests.length = 0
+    sessions.forEach((row) => tasks.toggleBatch(row.session_id))
+    tasks.toggleBatch('unlisted')
+    expect(get(tasks).batchSelection).toEqual(sessions.slice(0, 5).map((row) => row.session_id))
+    expect(requests).toHaveLength(0)
+    await tasks.batchRead()
+    const snapshot = get(tasks).batch
+    expect(snapshot?.rows.map(({ latest }) => latest?.turn.state ?? null)).toEqual(['running', null, 'completed', 'completed', 'completed'])
+    expect(snapshot?.rows.flatMap(({ latest }) => latest ? projectConversation(latest.events.data).messages.map((row) => row.text) : []))
+      .toEqual(['reply round-a', 'reply round-c', 'reply round-d', 'reply round-e'])
+    expect(requests.filter(({ path }) => path.includes('/turns?')).map(({ path }) => path))
+      .toEqual(sessions.slice(0, 5).map((row) => '/web/api/sessions/' + row.session_id + '/turns?limit=1'))
+    expect(requests[0].path).toBe('/web/api/access')
+    expect(requests.at(-2)?.path).toContain('/web/api/task-sessions?')
+    expect(requests.at(-1)?.path).toBe('/web/api/access')
+    expect(requests.every(({ method }) => method === undefined)).toBeTrue()
+    await tasks.sync()
+    expect(get(tasks).batch).toBe(snapshot)
+    await tasks.catalogSearch({ instance_id: '', state: 'all', q: 'another catalog query' })
+    expect(get(tasks)).toMatchObject({ batchSelection: [], batch: null, catalog: { data: sessions } })
+  } finally { tasks.dispose() }
+})
+
+test.each(['closing', 'refresh'])('batch clears when an instance goes out of scope during %s with the same access context', async (when) => {
+  let narrowed = false
+  const data = batchFixture((path) => narrowed && path.includes('/task-sessions?')
+    ? json({ data: data.sessions.slice(0, 1), next_cursor: '' }) : undefined)
+  try {
+    await data.tasks.refresh(); data.tasks.toggleBatch('session-a'); data.tasks.toggleBatch('session-c')
+    if (when === 'refresh') await data.tasks.batchRead()
+    narrowed = true
+    await (when === 'refresh' ? data.tasks.sync() : data.tasks.batchRead())
+    expect(get(data.tasks)).toMatchObject({ batchSelection: [], batch: null, access: { context: access.context },
+      catalog: { data: [data.sessions[0]] } })
+  } finally { data.tasks.dispose() }
+})
+
+test.each(['turn page', 'wrong instance', 'wrong event session'])('batch rejects %s without retaining previous replies', async (problem) => {
+  let invalid = false
+  const data = batchFixture((path) => {
+    if (!invalid) return
+    if (problem === 'wrong event session' && path.includes('/session-c/events?')) return json({ data: [output('round-c')], next_cursor: 1 })
+    if (problem === 'wrong instance' && path.endsWith('/session-c/turns?limit=1')) return json({
+      data: [{ ...turn, session_id: 'session-c', turn_id: 'round-c' }], next_cursor: '',
+    })
+    if (problem === 'turn page' && path.endsWith('/session-c/turns?limit=1')) return json({ data: [], next_cursor: 'invented' })
+  })
+  try {
+    await data.tasks.refresh(); data.tasks.toggleBatch('session-a'); data.tasks.toggleBatch('session-c')
+    await data.tasks.batchRead(); expect(get(data.tasks).batch?.rows).toHaveLength(2)
+    invalid = true; await data.tasks.batchRead()
+    expect(get(data.tasks)).toMatchObject({ batchSelection: [], batch: null, access: null, syncStopped: true })
+  } finally { data.tasks.dispose() }
+})
+
+test.each(['hidden', 'deadline'])('batch discards a late response when %s', async (reason) => {
+  let release: ((value: Response) => void) | undefined, signal: AbortSignal | undefined
+  const data = batchFixture((path, init) => {
+    if (!path.includes('/events?')) return
+    signal = init?.signal as AbortSignal
+    return new Promise((resolve) => { release = resolve })
+  }, 40)
+  try {
+    await data.tasks.refresh(); data.tasks.toggleBatch('session-a')
+    const reading = data.tasks.batchRead(); await pause()
+    expect(release).toBeDefined()
+    if (reason === 'hidden') data.tasks.setActive(false)
+    else await pause(45)
+    expect(signal?.aborted).toBeTrue()
+    release!(json({ data: [output('round-a')], next_cursor: 1 })); await reading
+    expect(get(data.tasks)).toMatchObject({ batchSelection: [], batch: null, refreshing: false })
+  } finally { release?.(json({ data: [], next_cursor: 0 })); data.tasks.dispose() }
+})

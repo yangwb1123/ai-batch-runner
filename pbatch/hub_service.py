@@ -55,6 +55,9 @@ class HubService:
         return self._user_dispatch(method, parts, query, body, principal, idempotency_key)
 
     def _user_dispatch(self, method, parts, query, body, principal, idempotency_key):
+        if parts == ["dispatch-history"]:
+            from .hub_dispatch_history import dispatch as dispatch_history
+            return dispatch_history(self, method, query, body, principal, idempotency_key)
         from .hub_file_snapshot_api import is_route as file_route, dispatch as file_dispatch
         if file_route(parts):
             return file_dispatch(self, method, parts, query, body, principal)
@@ -174,12 +177,11 @@ class HubService:
         if not isinstance(instance, str) or not instance:
             raise ValueError("instance_id is required")
         principal.require(GATEWAY_SCOPE, instance)
-        if parts == ["session-close-requests"]:
-            from .hub_session_close_api import gateway
-            return gateway(self, method, query, body, principal, instance)
-        if parts == ["session-requests"]:
-            from .hub_session_request_api import gateway
-            return gateway(self, method, query, body, principal, instance)
+        if parts == ["events", "batch"]:
+            from .hub_event_batch_api import gateway
+            return gateway(self, method, query, body, principal)
+        if parts in (["session-close-requests"], ["session-requests"]):
+            return self._gateway_session_request(method, parts, query, body, principal, instance)
         if method == "GET" and parts == ["commands"]:
             _only(values, {"instance_id", "generation"})
             generation = self._generation(values)
@@ -192,6 +194,14 @@ class HubService:
             return 200, {"data": self.compute_api.delegated(body, principal)}
         result = self._gateway_write(parts[0], principal.tenant_id, instance, values)
         return 200, {"data": result}
+
+    def _gateway_session_request(self, method, parts, query, body, principal, instance):
+        """Lifecycle request endpoints retain their own admission and receipt policy."""
+        if parts == ["session-close-requests"]:
+            from .hub_session_close_api import gateway
+        else:
+            from .hub_session_request_api import gateway
+        return gateway(self, method, query, body, principal, instance)
 
     @staticmethod
     def _generation(values: dict) -> int:
@@ -207,7 +217,7 @@ class HubService:
         if route == "register":
             _only(body, {"instance_id", "boot_id", "name", "project_id", "session_capacity",
                          "session_close_supported"})
-            return self.store.register_instance(tenant, instance, body)
+            return dict(self.store.register_instance(tenant, instance, body), event_batch_version=1)
         generation = self._generation(body)
         if route == "heartbeat":
             _only(body, common)

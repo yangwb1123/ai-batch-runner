@@ -87,16 +87,30 @@ def observation_roots() -> list[Path]:
     return roots
 
 
-def discover_sources() -> tuple[list[dict], list[str]]:
+def discover_sources(*, preferred_source: dict | None = None) -> tuple[list[dict], list[str]]:
     """Bounded default enumeration; explicit registrations override defaults."""
-    rows = {item["source_id"]: item for item in registered_sources()}
-    notes = []
+    registered = registered_sources()
+    rows, notes = _source_window(registered, preferred_source)
     for home in observation_roots():
         try:
             _discover_root(home / "projects", rows, notes)
         except (OSError, ValueError) as exc:
             notes.append(display(str(exc)))
     return list(rows.values()), notes
+
+
+def _source_window(registered: list[dict], preferred: dict | None) -> tuple[dict, list[str]]:
+    """Pin a server-owned context without changing durable registrations or the cap."""
+    rows = {item["source_id"]: item for item in registered}
+    if preferred is None:
+        return rows, []
+    preferred = _validate(preferred)
+    selected = rows.get(preferred["source_id"], preferred)
+    ordered = [selected, *(item for item in registered if item["source_id"] != selected["source_id"])]
+    omitted = max(0, len(ordered) - MAX_SOURCES)
+    notes = ([f"current workspace pinned; {omitted} registered source omitted from this observation window"]
+             if omitted else [])
+    return {item["source_id"]: item for item in ordered[:MAX_SOURCES]}, notes
 
 
 def _discover_root(root: Path, rows: dict, notes: list) -> None:

@@ -1,5 +1,6 @@
 import { ReadProblem, displayText } from './api'
 import { boolean, member, record, taskId, TURN_STATES } from './task-values'
+import type { DispatchCancelTarget } from './task-history'
 export { record, taskId } from './task-values'
 export { eventPage } from './task-events'
 export type { Event, Events } from './task-events'
@@ -8,8 +9,9 @@ export type { Turn, Turns } from './task-history'
 
 export const TASK_SCOPES = ['agent.instances:read', 'agent.sessions:read', 'agent.sessions:write', 'agent.turns:cancel']
 export const FILE_READ_SCOPE = 'agent.artifacts:read'
-export type Access = { mode: 'control' | 'read_only'; task_access: boolean; scopes: string[]; context: string; file_snapshots?: boolean }
-export type Detail = { session_id: string; instance_id: string; name: string; project_id: string; status: string;
+export type Access = { mode: 'control' | 'read_only'; task_access: boolean; scopes: string[]; context: string;
+  file_snapshots?: boolean; instance_scope?: string }
+export type Detail = { session_id: string; instance_id: string; name: string; project_id: string; project_binding?: string; status: string;
   controllable: boolean; online: boolean; frozen: boolean; active_turn_id: string }
 export type Operation = { operation: 'create' | 'close'; request_id: string; instance_id: string;
   session_id: string; name: string; status: string }
@@ -26,13 +28,21 @@ export function accessRecord(value: unknown): Access {
   const scopes = row.scopes as string[]
   if ((!enabled && scopes.length) || (enabled && (mode !== 'control' || !TASK_SCOPES.slice(0, 2).every((scope) => scopes.includes(scope))))) throw new ReadProblem('invalid')
   if ((files === true && !enabled) || scopes.includes(FILE_READ_SCOPE) !== (files === true)) throw new ReadProblem('invalid')
-  return { mode, task_access: enabled, scopes, context: row.context, ...(files === undefined ? {} : { file_snapshots: files }) }
+  const hasInstanceScope = Object.hasOwn(row, 'instance_scope')
+  const instanceScope = hasInstanceScope ? row.instance_scope : undefined
+  if (hasInstanceScope &&
+      (!enabled || typeof instanceScope !== 'string' || !/^[a-f0-9]{64}$/.test(instanceScope))) throw new ReadProblem('invalid')
+  return { mode, task_access: enabled, scopes, context: row.context, ...(files === undefined ? {} : { file_snapshots: files }),
+    ...(typeof instanceScope === 'string' ? { instance_scope: instanceScope } : {}) }
 }
 export function detailRecord(value: unknown, id: string): Detail {
   const row = record(value)
   if (taskId(row.session_id) !== id) throw new ReadProblem('invalid')
+  const project = row.project_id
+  const project_binding = typeof project === 'string' && project.trim() && new TextEncoder().encode(project).length <= 1024 ? project : undefined
   return { session_id: id, instance_id: taskId(row.instance_id), name: displayText(row.name), project_id: displayText(row.project_id),
-    status: displayText(row.status), controllable: boolean(row.controllable), online: boolean(row.online), frozen: boolean(row.frozen),
+    ...(project_binding === undefined ? {} : { project_binding }), status: displayText(row.status),
+    controllable: boolean(row.controllable), online: boolean(row.online), frozen: boolean(row.frozen),
     active_turn_id: row.active_turn_id === '' ? '' : taskId(row.active_turn_id) }
 }
 export function operationPage(value: unknown, before = ''): Operations {
@@ -49,13 +59,15 @@ export function operationPage(value: unknown, before = ''): Operations {
   if (new Set(data.map((item) => `${item.operation}:${item.request_id}`)).size !== data.length) throw new ReadProblem('invalid')
   return { data, next_cursor: row.next_cursor }
 }
-export function receiptRecord(value: unknown, kind: ActionKind, target: string): Receipt {
+export function receiptRecord(value: unknown, kind: ActionKind, target: string, binding?: DispatchCancelTarget): Receipt {
   target = taskId(target)
   const row = record(record(value).data)
   if (kind === 'send' || kind === 'cancel') {
     const id = taskId(row.turn_id), session = taskId(row.session_id)
     if ((kind === 'send' && session !== target) || (kind === 'cancel' && id !== target)) throw new ReadProblem('invalid')
-    return { id, session_id: session, status: member(row.state, TURN_STATES), kind, target }
+    if (binding && (kind !== 'cancel' || id !== binding.turn_id || session !== binding.session_id ||
+        row.instance_id !== binding.instance_id || row.created_at !== binding.created_at)) throw new ReadProblem('invalid')
+    return { id, session_id: session, status: member(row.state, binding ? ['cancel_requested', 'cancelled'] : TURN_STATES), kind, target }
   }
   if ((kind === 'create' && row.instance_id !== target) || (kind === 'close' && row.session_id !== target)) throw new ReadProblem('invalid')
   const status = member(row.status, ['queued', 'failed', 'lost', kind === 'create' ? 'created' : 'closed'])

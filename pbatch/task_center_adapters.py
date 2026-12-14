@@ -151,7 +151,9 @@ def _pipeline(row: dict, source: dict) -> dict:
             "record_ref": identity(["lifecycle", key, row["seq"]])}
 
 
-def read_source(source: dict) -> tuple[list[dict], list[dict]]:
+def read_source(source: dict, *, with_output_declarations: bool = False) -> tuple[list[dict], list[dict]]:
+    if type(with_output_declarations) is not bool:
+        raise ValueError('output declaration reads must be explicitly enabled')
     root = Path(source["data_dir"])
     feeds = {"agents": root / "agents" / "ledger.jsonl",
              "events": Path(source["events_file"]), "campaign": Path(source["campaign_state"]),
@@ -166,6 +168,8 @@ def read_source(source: dict) -> tuple[list[dict], list[dict]]:
             try:
                 adapted = _adapt(record, source, feed)
                 if adapted:
+                    if with_output_declarations and adapted['kind'] == 'agent':
+                        adapted['_output_declarations'] = record.get('outputs')
                     rows.append(adapted)
             except (ValueError, TypeError):
                 info["malformed"] += 1

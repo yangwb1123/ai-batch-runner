@@ -12,7 +12,8 @@ import uuid
 from .hub_file_snapshot_models import (
     MAX_FILE_BYTES, MAX_TOTAL_BYTES, rejects_secret_content, validate_snapshot_paths,
 )
-from .workspace_files import _open_root, _open_relative_parent, _read_file
+from .workspace_files import (WorkspaceFileChanged, _assert_expected,
+                              _open_root, _open_relative_parent, _read_file)
 
 MANIFEST_ENV = "PBATCH_HUB_FILE_CAPTURE_MANIFEST"
 
@@ -30,7 +31,7 @@ def unavailable(paths, code):
     return {"files": [], "unavailable": [{"path": path, "code": code} for path in paths]}
 
 
-def capture_files(workspace, paths, identity):
+def capture_files(workspace, paths, identity, *, expected_files=None):
     paths = validate_snapshot_paths(paths)
     if (not isinstance(identity, list) or len(identity) != 2
             or any(type(value) is not int or value < 0 for value in identity)):
@@ -43,15 +44,20 @@ def capture_files(workspace, paths, identity):
         info = os.fstat(descriptor)
         if [info.st_dev, info.st_ino] != identity:
             return unavailable(paths, "changed")
+        if expected_files is not None:
+            if not isinstance(expected_files, dict) or set(expected_files) != set(paths):
+                raise ValueError('invalid expected capture files')
+            return _capture_paths(descriptor, paths, expected_files)
         return _capture_paths(descriptor, paths)
     finally:
         os.close(descriptor)
 
 
-def _capture_paths(descriptor, paths):
+def _capture_paths(descriptor, paths, expected_files=None):
     files, missing, remaining = [], [], MAX_TOTAL_BYTES
     for path in paths:
-        row, code = _capture_path(descriptor, path, remaining)
+        row, code = (_capture_path(descriptor, path, remaining) if expected_files is None else
+                     _capture_path(descriptor, path, remaining, expected_files[path]))
         if row is None:
             missing.append({"path": path, "code": code})
         else:
@@ -60,18 +66,20 @@ def _capture_paths(descriptor, paths):
     return {"files": files, "unavailable": missing}
 
 
-def _capture_path(descriptor, path, remaining):
+def _capture_path(descriptor, path, remaining, expected=None):
     parent = None
     try:
         parent, name = _open_relative_parent(descriptor, path)
         info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        _assert_expected(info, expected)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             return None, "not_regular_file"
         if info.st_size > MAX_FILE_BYTES:
             return None, "too_large"
         if info.st_size > remaining:
             return None, "capacity_exceeded"
-        raw = _read_file(parent, name, remaining)
+        raw = (_read_file(parent, name, remaining) if expected is None else
+               _read_file(parent, name, remaining, expected=expected))
         if rejects_secret_content(raw):
             return None, "secret_detected"
         return {"snapshot_id": uuid.uuid4().hex, "path": path,
@@ -79,6 +87,8 @@ def _capture_path(descriptor, path, remaining):
                 "sha256": hashlib.sha256(raw).hexdigest(), "size_bytes": len(raw)}, ""
     except FileNotFoundError:
         return None, "missing"
+    except WorkspaceFileChanged:
+        return None, "changed"
     except (OSError, ValueError):
         return None, "read_failed"
     finally:

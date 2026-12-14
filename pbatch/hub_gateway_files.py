@@ -16,24 +16,12 @@ from .hub_file_snapshot_models import (
 from .hub_gateway_files_store import GatewayFileQueue
 from .hub_gateway_delivery import DeliveryResult
 from .hub_gateway_protocol import is_fencing_error
-from .launcher import bundle_root, is_frozen, script_argv
+from .launcher import script_argv
+from .file_capture_process import capture_script as _capture_script
 from .process_exec import run_bounded
 
 log = logging.getLogger("pi-batch.hub-gateway")
 CAPTURE_SECONDS = 5.0
-
-
-def _capture_script():
-    if is_frozen():
-        return bundle_root() / 'scripts' / 'capture-web-files.py'
-    source = Path(__file__).resolve().parent.parent / 'scripts' / 'capture-web-files.py'
-    if source.is_file():
-        return source
-    from .assets import _distribution_asset_root
-    root = _distribution_asset_root()
-    if root is None:
-        raise ValueError('owned capture script unavailable')
-    return root / 'scripts' / 'capture-web-files.py'
 
 
 def bounded_capture(gateway, identity, cancel_event=None):

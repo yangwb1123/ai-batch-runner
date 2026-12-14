@@ -20,6 +20,22 @@ from .workspace_bundle import (
 _MAX_TREE_ENTRIES = 4096
 
 
+class WorkspaceFileChanged(WorkspaceBundleError):
+    """An explicitly pinned file identity no longer matches its open descriptor."""
+
+
+def _file_fingerprint(info):
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+            info.st_ctime_ns, info.st_nlink, info.st_mode]
+
+
+def _assert_expected(info, expected):
+    if expected is not None and (not isinstance(expected, list) or len(expected) != 7
+            or any(type(value) is not int for value in expected)
+            or _file_fingerprint(info) != expected):
+        raise WorkspaceFileChanged('workspace file identity changed during capture')
+
+
 def _directory_flags() -> int:
     """Return safe directory open flags, failing closed without no-follow."""
     nofollow = getattr(os, "O_NOFOLLOW", 0)
@@ -54,9 +70,10 @@ def _open_child_directory(parent_fd: int, name: str, *, create=False) -> int:
     return os.open(name, flags, dir_fd=parent_fd)
 
 
-def _read_file(parent_fd: int, name: str, remaining: int) -> bytes:
+def _read_file(parent_fd: int, name: str, remaining: int, *, expected=None) -> bytes:
     """Read one regular, non-hardlinked file with no symlink following."""
     before = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    _assert_expected(before, expected)
     if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
         raise WorkspaceBundleError("workspace contains a symlink or special file")
     if before.st_size > min(MAX_FILE_BYTES, remaining):
@@ -69,11 +86,13 @@ def _read_file(parent_fd: int, name: str, remaining: int) -> bytes:
     fd = os.open(name, flags, dir_fd=parent_fd)
     try:
         opened = os.fstat(fd)
+        _assert_expected(opened, expected)
         if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
                 or (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino)):
             raise WorkspaceBundleError("workspace file changed during capture")
         content = _read_bounded(fd, min(MAX_FILE_BYTES, remaining))
         after = os.fstat(fd)
+        _assert_expected(after, expected)
         if (after.st_nlink != 1 or len(content) != after.st_size
                 or opened.st_mtime_ns != after.st_mtime_ns
                 or opened.st_ctime_ns != after.st_ctime_ns):

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { get } from 'svelte/store'
-import type { Fetcher } from '../src/lib/api'
+import { LocalTasksDisabled, readLocalTasks, type Fetcher, type LocalTask } from '../src/lib/api'
 import { createWorkspace, readList, displayText } from '../src/lib/workspace'
 
 const active = new AbortController().signal
@@ -128,5 +128,62 @@ describe('workspace lifecycle and truthful states', () => {
     await value.refresh()
     expect(stopped).toBeTrue()
     expect(get(value)).toMatchObject({ phase: 'error', problem: 'timeout', instances: [], sessions: [] })
+  })
+})
+
+describe('read-only local project task projection', () => {
+  const access = 'X'.repeat(43)
+  const task = { task_id: 'tc-' + 'a'.repeat(32), title: '<script>账本记录</script>', kind: 'agent',
+    status: 'succeeded', group: 'history', updated_at: 1700000000, stage: '', agent: 'codex' } satisfies LocalTask
+  const window = { schema: 'abr.hub-local-tasks.v1', project: '项目', observed_count: 1, partial: true, tasks: [task] }
+  const response = (data: unknown) => Response.json({ data })
+  const signal = () => new AbortController().signal
+
+  test('uses only the same-origin readonly route and projects metadata fields', async () => {
+    const result = await readLocalTasks(access, signal(), async (url, init) => {
+      expect(url).toBe('/web/api/local-tasks')
+      expect(init).toMatchObject({ method: 'GET', credentials: 'same-origin', redirect: 'error', cache: 'no-store' })
+      expect(init?.body).toBeUndefined()
+      expect(new Headers(init?.headers).get('X-ABR-Local-Access')).toBe(access)
+      return response({ ...window, runtime: '/private/runtime', tasks: [{ ...task, prompt: 'private' }] })
+    })
+    expect(result).toEqual({ project: '项目', observed_count: 1, partial: true, tasks: [task] })
+  })
+
+  test('distinguishes absent authorization, disabled source and an unavailable ledger', async () => {
+    const failing = (status: number) => async () => new Response(null, { status })
+    await expect(readLocalTasks(access, signal(), failing(401))).rejects.toMatchObject({ kind: 'login' })
+    await expect(readLocalTasks(access, signal(), failing(403))).rejects.toMatchObject({ kind: 'forbidden' })
+    await expect(readLocalTasks(access, signal(), failing(404))).rejects.toBeInstanceOf(LocalTasksDisabled)
+    await expect(readLocalTasks(access, signal(), failing(503))).rejects.toMatchObject({ kind: 'unavailable' })
+  })
+
+  test('rejects a malformed or oversized task window without presenting an empty success', async () => {
+    const invalid = [
+      { ...window, schema: 'unknown' },
+      { ...window, observed_count: 0 },
+      { ...window, observed_count: 2, tasks: [task, task] },
+      { ...window, observed_count: 201, tasks: Array(201).fill(task) },
+      { ...window, tasks: [{ ...task, group: 'forged' }] },
+      { ...window, tasks: [{ ...task, updated_at: 1e15 }] },
+    ]
+    for (const value of invalid) {
+      await expect(readLocalTasks(access, signal(), async () => response(value))).rejects.toMatchObject({ kind: 'invalid' })
+    }
+  })
+
+  test('does not send malformed credentials or publish a response from an aborted read', async () => {
+    let calls = 0
+    const aborted = new AbortController()
+    await expect(readLocalTasks('bad-access', signal(), async () => {
+      calls++
+      return response(window)
+    })).rejects.toMatchObject({ kind: 'forbidden' })
+    expect(calls).toBe(0)
+    const promise = readLocalTasks(access, aborted.signal, async () => {
+      aborted.abort()
+      return response(window)
+    })
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' })
   })
 })

@@ -200,7 +200,7 @@ def test_mobile_renderer_failure_cannot_publish_a_successful_refresh(browser, mo
             if (kind === 'tasks') throw new Error('synthetic view failure');
           };
         }""")
-        with page.expect_response(lambda response: '/api/tasks' in response.url):
+        with page.expect_response(lambda response: '/api/task-browser' in response.url):
             page.locator('#refresh').click()
         page.wait_for_timeout(100)
         assert '连接中断' in page.locator('#connection').inner_text()
